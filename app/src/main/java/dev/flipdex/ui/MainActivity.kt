@@ -1,67 +1,69 @@
 package dev.flipdex.ui
 
 import android.content.Intent
+import android.hardware.display.DisplayManager
 import android.os.Bundle
 import android.provider.Settings
-import android.view.MotionEvent
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.detectDragGestures
-import androidx.compose.foundation.gestures.detectTapGestures
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.statusBarsPadding
-import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.ArrowBack
+import androidx.compose.material.icons.outlined.*
 import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
-import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import dev.flipdex.R
 import dev.flipdex.desk.DeskController
+import dev.flipdex.desk.DeskOverlayService
 import dev.flipdex.desk.DeskPrefs
+import dev.flipdex.desk.CoverMode
+import dev.flipdex.desk.DesktopDensity
+import dev.flipdex.desk.DeskState
 import dev.flipdex.desk.ResolutionPreset
+import dev.flipdex.desktop.core.DesktopOsPreset
+import dev.flipdex.desktop.core.ShellPanel
 import dev.flipdex.shizuku.ShizukuShell
+import kotlinx.coroutines.delay
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -69,14 +71,7 @@ class MainActivity : ComponentActivity() {
         val prefs = DeskPrefs(this)
 
         setContent {
-            MaterialTheme(
-                colorScheme = darkColorScheme(
-                    primary = Color(0xFF4DA3FF),
-                    secondary = Color(0xFF70D6FF),
-                    background = Color(0xFF0E1117),
-                    surface = Color(0xFF171C26),
-                )
-            ) {
+            MaterialTheme(colorScheme = AuraColors) {
                 Surface(modifier = Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
                     FlipDeXScreen(
                         prefs = prefs,
@@ -101,9 +96,26 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    private val monitors = object : DisplayManager.DisplayListener {
+        override fun onDisplayAdded(displayId: Int) = refreshDesktop()
+        override fun onDisplayRemoved(displayId: Int) = refreshDesktop()
+        override fun onDisplayChanged(displayId: Int) = Unit
+    }
+
     override fun onResume() {
         super.onResume()
+        getSystemService(DisplayManager::class.java).registerDisplayListener(monitors, null)
+        refreshDesktop()
+    }
+
+    override fun onPause() {
+        getSystemService(DisplayManager::class.java).unregisterDisplayListener(monitors)
+        super.onPause()
+    }
+
+    private fun refreshDesktop() {
         DeskController.refreshState(this)
+        if (DeskController.shouldLaunchOverlay(this)) DeskOverlayService.launch(this, manual = false)
     }
 }
 
@@ -119,16 +131,27 @@ private fun FlipDeXScreen(
 ) {
     val ctx = LocalContext.current
     val state by DeskController.state.collectAsState()
+    val shellState by DeskController.shellState.collectAsState()
     var feedback by remember { mutableStateOf<String?>(null) }
 
+    var osPreset by remember { mutableStateOf(prefs.osPreset) }
+    var naturalScroll by remember { mutableStateOf(prefs.naturalScroll) }
+    var hotCorners by remember { mutableStateOf(prefs.hotCornersEnabled) }
+    var routeKeyboard by remember { mutableStateOf(prefs.routeKeyboard) }
     var autoStart by remember { mutableStateOf(prefs.autoStart) }
     var resolution by remember { mutableStateOf(prefs.resolution) }
     var dpi by remember { mutableIntStateOf(prefs.dpi) }
+    val width = resolution.width.takeIf { it > 0 } ?: state.monitorWidth
+    val height = resolution.height.takeIf { it > 0 } ?: state.monitorHeight
+    val nextDpi = DesktopDensity.resolve(dpi, width, height)
+    val nextAuto = DesktopDensity.resolve(DesktopDensity.AUTO, width, height)
+    val dpiLabel = if (dpi == DesktopDensity.AUTO) "Tự động ($nextDpi DPI)" else "$dpi DPI"
     var forceDesktop by remember { mutableStateOf(prefs.forceDesktop) }
     var matchInnerDpi by remember { mutableStateOf(prefs.matchInnerDpi) }
     var showTaskbar by remember { mutableStateOf(prefs.showTaskbarOverlay) }
-    var threeScreen by remember { mutableStateOf(prefs.threeScreenMode) }
-    var coverLauncher by remember { mutableStateOf(prefs.coverLauncherEnabled) }
+    var nativeDesktopShell by remember { mutableStateOf(prefs.nativeDesktopShell) }
+    var showWindowCaption by remember { mutableStateOf(prefs.showWindowCaptionOverlay) }
+    var coverMode by remember { mutableStateOf(prefs.coverMode) }
 
     DisposableEffect(Unit) {
         ShizukuShell.listen { onRefresh() }
@@ -136,310 +159,504 @@ private fun FlipDeXScreen(
         onDispose { ShizukuShell.unlisten() }
     }
 
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .statusBarsPadding()
-            .verticalScroll(rememberScrollState())
-            .padding(horizontal = 18.dp, vertical = 14.dp),
-        verticalArrangement = Arrangement.spacedBy(14.dp)
-    ) {
-        // Header
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween
-        ) {
-            Column {
-                Text("FlipDeX", fontSize = 26.sp, fontWeight = FontWeight.Bold, color = Color.White)
-                Text(
-                    "Samsung DeX & 3 Màn hình cho Galaxy Z Flip 5",
-                    fontSize = 13.sp,
-                    color = Color(0xFF9EA7B8)
-                )
+    var page by rememberSaveable { mutableStateOf(Page.Home) }
+    BackHandler(page != Page.Home) { page = Page.Home }
+    val ready = state.shizukuAllowed && (state.accessibilityReady || state.overlayAllowed) && state.monitorId >= 0
+    LaunchedEffect(feedback, state.running) {
+        delay(3500)
+        feedback = null
+    }
+
+    Column(Modifier.fillMaxSize().systemBarsPadding().padding(horizontal = 18.dp)) {
+        Row(Modifier.fillMaxWidth().padding(vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically) {
+            if (page != Page.Home) {
+                IconButton(onClick = { page = Page.Home }) {
+                    Icon(Icons.AutoMirrored.Outlined.ArrowBack, "Trở về")
+                }
             }
-            StatusPill(
-                active = state.running,
-                label = if (state.running) "Đang chạy" else "Đã tắt"
-            )
+            Text(page.title, fontWeight = FontWeight.Bold, fontSize = 26.sp, modifier = Modifier.weight(1f))
+            if (page != Page.Settings) {
+                IconButton(onClick = { page = Page.Settings },
+                    modifier = Modifier.background(Panel, CircleShape)) {
+                    Icon(Icons.Outlined.Settings, "Cài đặt")
+                }
+            }
         }
-
-        // Main Action Card
-        Card(
-            colors = CardDefaults.cardColors(containerColor = Color(0xFF171C26)),
-            shape = RoundedCornerShape(18.dp),
-            modifier = Modifier.fillMaxWidth()
-        ) {
-            Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Text(
-                    text = feedback ?: state.statusMessage,
-                    color = Color(0xFFD6DEEB),
-                    fontSize = 14.sp
-                )
-                val ready = state.shizukuAllowed && state.accessibilityReady && state.monitorId >= 0
-                Button(
-                    onClick = {
-                        feedback = if (state.running) {
-                            DeskController.stop()
-                            "Đã tắt FlipDeX"
-                        } else {
-                            DeskController.start()
+        val scroll = rememberScrollState()
+        LaunchedEffect(page) { scroll.scrollTo(0) }
+        Column(Modifier.weight(1f).verticalScroll(scroll),
+            verticalArrangement = Arrangement.spacedBy(14.dp)) {
+            if (page == Page.Home) {
+                Column(
+                    Modifier.fillMaxWidth().clip(RoundedCornerShape(24.dp))
+                        .background(Brush.radialGradient(listOf(Color(0xFF514991), Color(0xFF1D1D39))))
+                        .padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween) {
+                        StatusPill(state.running, when {
+                            state.running -> "Đang chạy"
+                            ready -> "Sẵn sàng"
+                            else -> "Chưa sẵn sàng"
+                        })
+                        Text("Samsung DeX", color = Muted, fontSize = 12.sp)
+                    }
+                    Image(painterResource(R.drawable.aura_devices), null,
+                        Modifier.fillMaxWidth().height(146.dp))
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Column(Modifier.weight(1f)) {
+                            Text(state.monitorName ?: "Màn hình ngoài", fontSize = 18.sp,
+                                fontWeight = FontWeight.Bold, maxLines = 2)
+                            Text(if (state.virtualDisplayId >= 0)
+                                "${state.deskWidth} × ${state.deskHeight}  ·  ${state.deskDpi} DPI"
+                                else if (state.monitorId >= 0)
+                                "${state.monitorWidth} × ${state.monitorHeight}  ·  $dpiLabel"
+                                else "Kết nối qua HDMI hoặc USB-C", color = Muted, fontSize = 13.sp)
                         }
-                    },
-                    enabled = state.running || ready,
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = if (state.running) Color(0xFFE05252) else Color(0xFF3A8BFF)
-                    ),
-                    shape = RoundedCornerShape(12.dp),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(50.dp)
-                ) {
-                    Text(
-                        text = if (state.running) "Tắt Samsung DeX" else "Bật Samsung DeX trên màn ngoài",
-                        fontSize = 16.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        color = Color.White
-                    )
-                }
-
-                // Quick Launchers for Laptop Touchpad+Deck Keyboard & 3-Screen All-Apps
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    Button(
-                        onClick = onOpenTouchpadDeck,
-                        enabled = state.running,
-                        colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF28559A)),
-                        shape = RoundedCornerShape(10.dp),
-                        modifier = Modifier.weight(1f)
-                    ) {
-                        Text("Touchpad Laptop + Deck", fontSize = 12.sp, color = Color.White)
+                        IconButton(onClick = {
+                            feedback = if (state.running) {
+                                DeskController.stop()
+                                "Đã tắt FlipDeX"
+                            } else DeskController.start(ctx)
+                        }, enabled = state.running || ready,
+                            modifier = Modifier.background(KeySurface, CircleShape)) {
+                            Icon(Icons.Outlined.PowerSettingsNew, if (state.running) "Tắt DeX" else "Bật DeX",
+                                tint = if (state.running || ready) Lavender else Muted.copy(alpha = .4f))
+                        }
                     }
-                    Button(
-                        onClick = onOpenMultiScreenApps,
-                        enabled = state.shizukuAllowed,
-                        colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF245746)),
-                        shape = RoundedCornerShape(10.dp),
-                        modifier = Modifier.weight(1f)
-                    ) {
-                        Text("Mở App (3 Màn hình)", fontSize = 12.sp, color = Color.White)
-                    }
+                    Text(feedback ?: state.statusMessage, color = Muted, fontSize = 12.sp, lineHeight = 17.sp)
                 }
-
+                if (!ready && !state.running) {
+                    ReadinessCard(state, onRequestShizuku, onOpenAccessibility, onRefresh)
+                }
+                Button(onClick = onOpenTouchpadDeck, enabled = state.running,
+                    shape = RoundedCornerShape(20.dp), modifier = Modifier.fillMaxWidth().height(56.dp)) {
+                    Icon(Icons.Outlined.TouchApp, null)
+                    Text("Mở Deck", Modifier.weight(1f).padding(start = 12.dp), fontSize = 16.sp)
+                    Icon(Icons.Outlined.NorthEast, null)
+                }
+                shellState.focusedTask?.takeIf { it.pkg == "com.android.vending" && state.running }?.let { play ->
+                    OutlinedButton(onClick = {
+                        DeskController.openPlayHdmi(play.taskId) { feedback = "Không chuyển được CH Play sang HDMI" }
+                    }, modifier = Modifier.fillMaxWidth()) { Text("CH Play trực tiếp trên HDMI") }
+                }
+                Text("Không gian làm việc", fontWeight = FontWeight.SemiBold)
+                Column(Modifier.clip(RoundedCornerShape(22.dp)).background(Panel)) {
+                    WorkspaceRow(Icons.Outlined.Apps, "Mở trên 3 màn hình", "Chọn ứng dụng và màn hình đích",
+                        state.shizukuAllowed, onOpenMultiScreenApps)
+                    if (state.virtualDisplayId >= 0 && !state.accessibilityReady && remember(ctx) {
+                            ctx.packageManager.getLaunchIntentForPackage("com.android.chrome") != null
+                        }) {
+                        WorkspaceRow(Icons.Outlined.Memory, "EasyEDA Pro · Chrome", "Mở trình chỉnh sửa trên DeX") {
+                            DeskController.openEasyEda(chrome = true)
+                        }
+                    }
+                    if (state.virtualDisplayId >= 0 && remember(ctx) {
+                            ctx.packageManager.getLaunchIntentForPackage("com.sec.android.app.sbrowser") != null
+                        }) {
+                        WorkspaceRow(Icons.Outlined.Memory, "EasyEDA Pro · Samsung Internet", "Mở trình chỉnh sửa trên DeX") {
+                            DeskController.openEasyEda(chrome = false)
+                        }
+                    }
+                    WorkspaceRow(Icons.Outlined.Monitor, "Màn hình", "${resolution.label} · $dpiLabel") { page = Page.Display }
+                    WorkspaceRow(Icons.Outlined.Palette, "Giao diện", when (osPreset) {
+                        DesktopOsPreset.DEFAULT -> "Samsung DeX"
+                        DesktopOsPreset.WINDOWS_11 -> "Windows 11"
+                        DesktopOsPreset.MACOS -> "macOS"
+                    }) { page = Page.Style }
+                }
                 if (state.running) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         OutlinedButton(
-                            onClick = { DeskController.openAppDrawer() },
+                            onClick = { DeskController.openSearchOrStart() },
                             modifier = Modifier.weight(1f),
                             shape = RoundedCornerShape(10.dp)
                         ) {
-                            Text("App Drawer DeX", fontSize = 12.sp)
+                            Text(
+                                if (shellState.osPreset == DesktopOsPreset.MACOS) "Spotlight" else "Start Menu",
+                                fontSize = 12.sp
+                            )
                         }
                         OutlinedButton(
-                            onClick = { DeskController.openRecents() },
+                            onClick = { DeskController.openOverview() },
                             modifier = Modifier.weight(1f),
                             shape = RoundedCornerShape(10.dp)
                         ) {
-                            Text("Đa nhiệm DeX", fontSize = 12.sp)
+                            Text(
+                                if (shellState.osPreset == DesktopOsPreset.MACOS) "Mission Control" else "Đa nhiệm",
+                                fontSize = 12.sp
+                            )
+                        }
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        OutlinedButton(
+                            onClick = { DeskController.togglePanel(ShellPanel.SNAP_LAYOUTS) },
+                            modifier = Modifier.weight(1f),
+                            shape = RoundedCornerShape(10.dp)
+                        ) {
+                            Text("Chia cửa sổ", fontSize = 12.sp)
+                        }
+                        OutlinedButton(
+                            onClick = { DeskController.tileAllWindows() },
+                            modifier = Modifier.weight(1f),
+                            shape = RoundedCornerShape(10.dp)
+                        ) {
+                            Text("Xếp đều cửa sổ", fontSize = 12.sp)
+                        }
+                    }
+                }
+                // Quick Touchpad when running
+                if (state.running) {
+                    TouchpadCard(
+                        sensitivity = prefs.touchpadSensitivity,
+                        osPreset = shellState.osPreset,
+                        naturalScroll = naturalScroll,
+                        onExpand = onOpenTouchpadDeck,
+                    )
+                }
+            }
+            if (page == Page.Settings) {
+                Card(
+                    colors = CardDefaults.cardColors(containerColor = Panel),
+                    shape = RoundedCornerShape(22.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(Modifier.padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Icon(Icons.Outlined.PhoneAndroid, null,
+                            Modifier.background(KeySurface, RoundedCornerShape(14.dp)).padding(10.dp),
+                            tint = if (state.coverOn) Lavender else Muted)
+                        Spacer(Modifier.width(12.dp))
+                        CoverPowerRow(state) { DeskController.setCoverPower(ctx, it) }
+                    }
+                }
+                Column(Modifier.clip(RoundedCornerShape(22.dp)).background(Panel)) {
+                    WorkspaceRow(Icons.Outlined.Monitor, "Màn hình", "Độ phân giải, DPI và màn hình phụ") { page = Page.Display }
+                    WorkspaceRow(Icons.Outlined.Palette, "Giao diện", "Desktop và cử chỉ") { page = Page.Style }
+                }
+            }
+            if (page == Page.Settings || (page == Page.Home && (ready || state.running))) {
+                ReadinessCard(state, onRequestShizuku, onOpenAccessibility, onRefresh)
+            }
+            if (page == Page.Style) {
+                // Desktop OS Mode Card (Mặc định / Windows 11 / macOS) — strictly in Settings
+                Card(
+                    colors = CardDefaults.cardColors(containerColor = Panel),
+                    shape = RoundedCornerShape(18.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Text("Giao diện & Thanh trên ứng dụng", fontWeight = FontWeight.SemiBold, fontSize = 16.sp, color = Color.White)
+                        Text(
+                            "Chọn kiểu giao diện Desktop & thanh trên: Mặc định (Samsung DeX gốc), Windows 11, hoặc macOS.",
+                            fontSize = 12.sp,
+                            color = Muted
+                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            DesktopOsPreset.entries.forEach { preset ->
+                                val selected = osPreset == preset
+                                FilterChip(
+                                    selected = selected,
+                                    onClick = {
+                                        osPreset = preset
+                                        DeskController.setOsPreset(ctx, preset)
+                                    },
+                                    label = {
+                                        Text(
+                                            when (preset) {
+                                                DesktopOsPreset.DEFAULT -> "Mặc định"
+                                                DesktopOsPreset.WINDOWS_11 -> "Win 11"
+                                                DesktopOsPreset.MACOS -> "macOS"
+                                            },
+                                            fontSize = 12.sp,
+                                            fontWeight = FontWeight.SemiBold
+                                        )
+                                    },
+                                    colors = FilterChipDefaults.filterChipColors(
+                                        selectedContainerColor = Ink,
+                                        selectedLabelColor = Color.White,
+                                    ),
+                                    modifier = Modifier.weight(1f)
+                                )
+                            }
+                        }
+                        ToggleRow(
+                            title = "Cuộn tự nhiên (Natural Scroll)",
+                            subtitle = "Cuộn 2 ngón có quán tính (mặc định bật trên macOS)",
+                            checked = naturalScroll,
+                            onCheckedChange = {
+                                naturalScroll = it
+                                prefs.naturalScroll = it
+                            }
+                        )
+                        ToggleRow(
+                            title = "Góc nóng (Hot Corners)",
+                            subtitle = "Đưa chuột vào 4 góc màn hình để mở Mission Control, Quick Settings, Spotlight, Desktop",
+                            checked = hotCorners,
+                            onCheckedChange = {
+                                hotCorners = it
+                                prefs.hotCornersEnabled = it
+                                DeskController.initShellState(ctx)
+                            }
+                        )
+                    }
+                }
+            }
+            if (page == Page.Display) {
+                // Display & Resolution Settings
+                Card(
+                    colors = CardDefaults.cardColors(containerColor = Panel),
+                    shape = RoundedCornerShape(18.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                        Text("Độ phân giải & DPI", fontWeight = FontWeight.SemiBold, fontSize = 16.sp, color = Color.White)
+
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            ResolutionPreset.entries.forEach { preset ->
+                                FilterChip(
+                                    selected = resolution == preset,
+                                    onClick = {
+                                        resolution = preset
+                                        prefs.resolution = preset
+                                    },
+                                    label = { Text(preset.label, fontSize = 12.sp) },
+                                    colors = FilterChipDefaults.filterChipColors(
+                                        selectedContainerColor = Ink,
+                                        selectedLabelColor = Color.White
+                                    )
+                                )
+                            }
+                        }
+
+                        Text("Tỷ lệ ứng dụng trên DeX", fontWeight = FontWeight.SemiBold)
+                        Text("DPI thấp hơn giúp hiển thị nhiều nội dung hơn. Tự động chọn $nextAuto DPI theo độ phân giải.",
+                            fontSize = 12.sp, color = Muted)
+                        if (state.virtualDisplayId >= 0) {
+                            Text("Đang dùng ${state.deskWidth} × ${state.deskHeight} · ${state.deskDpi} DPI",
+                                fontSize = 13.sp, color = Lavender)
+                            if (state.deskDpi != nextDpi || width != state.deskWidth || height != state.deskHeight) {
+                                Text("Độ phân giải mới và các thay đổi chưa áp dụng sẽ có hiệu lực khi mở lại DeX.",
+                                    fontSize = 12.sp, color = Muted)
+                            }
+                        }
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            DesktopDensity.choices.forEach { value ->
+                                FilterChip(
+                                    selected = dpi == value,
+                                    onClick = {
+                                        dpi = value
+                                        DeskController.setDesktopDensity(ctx, value)
+                                    },
+                                    label = { Text(if (value == DesktopDensity.AUTO) "Tự động" else "$value") },
+                                    colors = FilterChipDefaults.filterChipColors(
+                                        selectedContainerColor = Ink,
+                                        selectedLabelColor = Color.White
+                                    )
+                                )
+                            }
                         }
                     }
                 }
             }
-        }
-
-        // Quick Touchpad when running
-        if (state.running) {
-            TouchpadCard(onExpand = onOpenTouchpadDeck)
-        }
-
-        // 3-Screen Mode & Cover Launcher Card
-        Card(
-            colors = CardDefaults.cardColors(containerColor = Color(0xFF171C26)),
-            shape = RoundedCornerShape(18.dp),
-            modifier = Modifier.fillMaxWidth()
-        ) {
-            Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text("Màn hình phụ & Chế độ 3 Màn hình", fontWeight = FontWeight.SemiBold, fontSize = 16.sp, color = Color.White)
-                ToggleRow(
-                    title = "Bật Launcher Màn hình phụ (Full Apps)",
-                    subtitle = "Hiện toàn bộ ứng dụng, Touchpad mini & nút DeX trên màn hình phụ ngoài",
-                    checked = coverLauncher,
-                    onCheckedChange = { enabled ->
-                        coverLauncher = enabled
-                        prefs.coverLauncherEnabled = enabled
-                        if (enabled) DeskController.openCoverLauncher(ctx)
-                    }
-                )
-                ToggleRow(
-                    title = "Bật song song 3 màn hình (Chính + Phụ + DeX)",
-                    subtitle = if (state.threeScreenActive)
-                        "Đang kích hoạt đồng thời cả 3 màn hình (CONCURRENT_INNER_DEFAULT)"
-                    else
-                        "Giữ sáng cả màn trong & màn phụ cùng lúc với màn hình ngoài DeX",
-                    checked = threeScreen,
-                    onCheckedChange = { enabled ->
-                        threeScreen = enabled
-                        DeskController.setThreeScreenMode(ctx, enabled)
-                    }
-                )
-                OutlinedButton(
-                    onClick = { DeskController.openCoverLauncher(ctx) },
-                    modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(10.dp)
+            if (page == Page.Display) {
+                // 3-Screen Mode & Cover Launcher Card
+                Card(
+                    colors = CardDefaults.cardColors(containerColor = Panel),
+                    shape = RoundedCornerShape(18.dp),
+                    modifier = Modifier.fillMaxWidth()
                 ) {
-                    Text("Mở Launcher trên Màn hình phụ ngay", fontSize = 13.sp)
+                    Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text("Màn hình phụ", fontWeight = FontWeight.SemiBold, fontSize = 16.sp, color = Color.White)
+                        CoverPowerRow(state) { DeskController.setCoverPower(ctx, it) }
+                        ToggleRow(
+                            title = "Dùng trang chủ Samsung",
+                            subtitle = "Tắt giao diện tự mở của FlipDeX. Trong Cài đặt Samsung → Màn hình ngoài → Tiện ích, chọn FlipDeX nếu có trong danh sách.",
+                            checked = coverMode == CoverMode.OFF,
+                            onCheckedChange = {
+                                coverMode = if (it) CoverMode.OFF else CoverMode.CLOCK
+                                DeskController.setCoverMode(ctx, coverMode)
+                            }
+                        )
+                        ToggleRow(
+                            title = "Đồng hồ và ứng dụng FlipDeX",
+                            subtitle = "Khi khóa hiện đồng hồ. Mở khóa hiện DeX, Touchpad và lưới ứng dụng toàn màn hình.",
+                            checked = coverMode == CoverMode.CLOCK,
+                            onCheckedChange = {
+                                coverMode = if (it) CoverMode.CLOCK else CoverMode.OFF
+                                DeskController.setCoverMode(ctx, coverMode)
+                            }
+                        )
+                        ToggleRow(
+                            title = "Widget nổi FlipDeX",
+                            subtitle = "Hiện trên màn hình chính Samsung khi mở khóa. Kéo biểu tượng để di chuyển, chạm để thu gọn.",
+                            checked = coverMode == CoverMode.FLOATING,
+                            onCheckedChange = {
+                                coverMode = if (it) CoverMode.FLOATING else CoverMode.OFF
+                                DeskController.setCoverMode(ctx, coverMode)
+                            }
+                        )
+                        ToggleRow(
+                            title = "Tự mở launcher toàn màn hình",
+                            subtitle = "Mở danh sách ứng dụng thay cho widget nổi khi về màn hình chính.",
+                            checked = coverMode == CoverMode.LAUNCHER,
+                            onCheckedChange = {
+                                coverMode = if (it) CoverMode.LAUNCHER else CoverMode.OFF
+                                DeskController.setCoverMode(ctx, coverMode)
+                            }
+                        )
+                        ToggleRow(
+                            title = "Bật song song 3 màn hình (Chính + Phụ + DeX)",
+                            subtitle = if (state.threeScreenActive)
+                                "Đang kích hoạt đồng thời cả 3 màn hình (CONCURRENT_INNER_DEFAULT)"
+                            else
+                                "Giữ sáng cả màn trong & màn phụ cùng lúc với màn hình ngoài DeX",
+                            checked = state.threeScreenEnabled,
+                            enabled = !state.coverBusy,
+                            onCheckedChange = { enabled ->
+                                DeskController.setThreeScreenMode(ctx, enabled)
+                            }
+                        )
+                        OutlinedButton(
+                            enabled = state.coverOn && !state.coverBusy,
+                            onClick = { DeskController.openCoverLauncher(ctx) },
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = RoundedCornerShape(10.dp)
+                        ) {
+                            Text("Mở Launcher trên Màn hình phụ ngay", fontSize = 13.sp)
+                        }
+                    }
                 }
             }
-        }
-
-        // Readiness Checklist
-        Card(
-            colors = CardDefaults.cardColors(containerColor = Color(0xFF171C26)),
-            shape = RoundedCornerShape(18.dp),
-            modifier = Modifier.fillMaxWidth()
-        ) {
-            Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Text("Trạng thái hệ thống", fontWeight = FontWeight.SemiBold, fontSize = 16.sp, color = Color.White)
-
-                CheckRow(
-                    title = "Shizuku",
-                    subtitle = when {
-                        state.shizukuAllowed -> "Đã kết nối & được cấp quyền"
-                        state.shizukuRunning -> "Đang chạy — cần cấp quyền cho FlipDeX"
-                        else -> "Chưa chạy — khởi động qua ADB / Wireless Debugging"
-                    },
-                    ok = state.shizukuAllowed,
-                    actionLabel = if (state.shizukuRunning && !state.shizukuAllowed) "Cấp quyền" else null,
-                    onAction = onRequestShizuku
-                )
-
-                CheckRow(
-                    title = "Dịch vụ Trợ năng (Accessibility)",
-                    subtitle = if (state.accessibilityReady) "Đang bật" else "Cần bật để hiển thị DeX & con trỏ lên màn ngoài",
-                    ok = state.accessibilityReady,
-                    actionLabel = if (!state.accessibilityReady) "Mở cài đặt" else null,
-                    onAction = onOpenAccessibility
-                )
-
-                CheckRow(
-                    title = "Màn hình ngoài (HDMI / USB-C)",
-                    subtitle = if (state.monitorId >= 0) {
-                        "${state.monitorName ?: "External"} • ${state.monitorWidth}×${state.monitorHeight} (Display #${state.monitorId})"
-                    } else {
-                        "Chưa phát hiện màn hình ngoài"
-                    },
-                    ok = state.monitorId >= 0,
-                    actionLabel = "Quét lại",
-                    onAction = onRefresh
-                )
-            }
-        }
-
-        // Display & Resolution Settings
-        Card(
-            colors = CardDefaults.cardColors(containerColor = Color(0xFF171C26)),
-            shape = RoundedCornerShape(18.dp),
-            modifier = Modifier.fillMaxWidth()
-        ) {
-            Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                Text("Độ phân giải & DPI", fontWeight = FontWeight.SemiBold, fontSize = 16.sp, color = Color.White)
-
-                FlowRow(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp)
+            if (page == Page.Settings) {
+                // Behavior Settings
+                Card(
+                    colors = CardDefaults.cardColors(containerColor = Panel),
+                    shape = RoundedCornerShape(18.dp),
+                    modifier = Modifier.fillMaxWidth()
                 ) {
-                    ResolutionPreset.entries.forEach { preset ->
-                        FilterChip(
-                            selected = resolution == preset,
-                            onClick = {
-                                resolution = preset
-                                prefs.resolution = preset
-                            },
-                            label = { Text(preset.label, fontSize = 12.sp) },
-                            colors = FilterChipDefaults.filterChipColors(
-                                selectedContainerColor = Color(0xFF28559A),
-                                selectedLabelColor = Color.White
-                            )
+                    Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text("Tùy chọn", fontWeight = FontWeight.SemiBold, fontSize = 16.sp, color = Color.White)
+
+                        ToggleRow(
+                            title = "Bàn phím ngoài cho DeX",
+                            subtitle = "Chuyển bàn phím USB/Bluetooth sang DeX và bật phím tắt cửa sổ. Trả về điện thoại khi khóa máy hoặc dừng DeX.",
+                            checked = routeKeyboard,
+                            onCheckedChange = {
+                                routeKeyboard = it
+                                prefs.routeKeyboard = it
+                                DeskController.configureKeyboard(ctx)
+                            }
+                        )
+                        ToggleRow(
+                            title = "Tự động bật khi cắm HDMI / USB-C",
+                            subtitle = "Tự mở Samsung DeX ngay khi phát hiện màn hình ngoài",
+                            checked = autoStart,
+                            onCheckedChange = {
+                                autoStart = it
+                                prefs.autoStart = it
+                                if (!state.running && !state.accessibilityReady) {
+                                    if (prefs.keepService && state.overlayAllowed) DeskOverlayService.launch(ctx, manual = false)
+                                    else ctx.stopService(Intent(ctx, DeskOverlayService::class.java))
+                                }
+                            }
+                        )
+
+                        ToggleRow(
+                            title = "Ép chế độ cửa sổ Freeform cho mọi app",
+                            subtitle = "Mở khóa freeform, non-resizable & desktop mode cho toàn bộ ứng dụng",
+                            checked = forceDesktop,
+                            onCheckedChange = { forceDesktop = it; prefs.forceDesktop = it }
+                        )
+
+                        ToggleRow(
+                            title = "Chế độ Desktop Native (ẩn nền Samsung cũ)",
+                            subtitle = "Tắt SecondaryLauncher & Taskbar cũ của Samsung, chạy DesktopHomeActivity riêng cho Windows 11 / macOS (áp dụng khi khởi chạy DeX)",
+                            checked = nativeDesktopShell,
+                            onCheckedChange = { nativeDesktopShell = it; prefs.nativeDesktopShell = it }
+                        )
+
+                        ToggleRow(
+                            title = "Thanh tiêu đề cửa sổ Windows / macOS",
+                            subtitle = "Hiển thị thanh kéo & nút Thu nhỏ / Phóng to / Đóng theo giao diện đã chọn (tắt nếu muốn dùng thanh gốc One UI)",
+                            checked = showWindowCaption,
+                            onCheckedChange = {
+                                showWindowCaption = it
+                                DeskController.setShowWindowCaptionOverlay(ctx, it)
+                            }
+                        )
+
+                        ToggleRow(
+                            title = "Hiện thanh ứng dụng FlipDeX trên Taskbar",
+                            subtitle = "Hiển thị App Drawer, Đa nhiệm và các cửa sổ đang mở trên DeX",
+                            checked = showTaskbar,
+                            onCheckedChange = { showTaskbar = it; prefs.showTaskbarOverlay = it }
+                        )
+
+                        ToggleRow(
+                            title = "Đồng bộ DPI màn hình chính (chỉ dùng khi gập máy)",
+                            subtitle = "Thu nhỏ màn trong xuống bằng DPI DeX; tắt sẽ khôi phục 480 DPI ngay",
+                            checked = matchInnerDpi,
+                            onCheckedChange = {
+                                matchInnerDpi = it
+                                prefs.matchInnerDpi = it
+                                if (!it) DeskController.resetInnerDpi()
+                            }
                         )
                     }
                 }
-
-                Text("Mật độ hiển thị (DPI)", fontSize = 13.sp, color = Color(0xFF9EA7B8))
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    listOf(120, 160, 200, 240).forEach { value ->
-                        FilterChip(
-                            selected = dpi == value,
-                            onClick = {
-                                dpi = value
-                                prefs.dpi = value
-                            },
-                            label = { Text("$value") },
-                            colors = FilterChipDefaults.filterChipColors(
-                                selectedContainerColor = Color(0xFF28559A),
-                                selectedLabelColor = Color.White
-                            )
-                        )
-                    }
-                }
             }
+            Spacer(Modifier.height(6.dp))
         }
-
-        // Behavior Settings
-        Card(
-            colors = CardDefaults.cardColors(containerColor = Color(0xFF171C26)),
-            shape = RoundedCornerShape(18.dp),
-            modifier = Modifier.fillMaxWidth()
-        ) {
-            Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text("Tùy chọn", fontWeight = FontWeight.SemiBold, fontSize = 16.sp, color = Color.White)
-
-                ToggleRow(
-                    title = "Tự động bật khi cắm HDMI / USB-C",
-                    subtitle = "Tự mở Samsung DeX ngay khi phát hiện màn hình ngoài",
-                    checked = autoStart,
-                    onCheckedChange = { autoStart = it; prefs.autoStart = it }
-                )
-
-                ToggleRow(
-                    title = "Ép chế độ cửa sổ Freeform cho mọi app",
-                    subtitle = "Mở khóa freeform, non-resizable & desktop mode cho toàn bộ ứng dụng",
-                    checked = forceDesktop,
-                    onCheckedChange = { forceDesktop = it; prefs.forceDesktop = it }
-                )
-
-                ToggleRow(
-                    title = "Hiện thanh ứng dụng FlipDeX trên Taskbar",
-                    subtitle = "Hiển thị App Drawer, Đa nhiệm và các cửa sổ đang mở trên DeX",
-                    checked = showTaskbar,
-                    onCheckedChange = { showTaskbar = it; prefs.showTaskbarOverlay = it }
-                )
-
-                ToggleRow(
-                    title = "Đồng bộ DPI màn hình chính (chỉ dùng khi gập máy)",
-                    subtitle = "Thu nhỏ màn trong xuống bằng DPI DeX; tắt sẽ khôi phục 480 DPI ngay",
-                    checked = matchInnerDpi,
-                    onCheckedChange = {
-                        matchInnerDpi = it
-                        prefs.matchInnerDpi = it
-                        if (!it) DeskController.resetInnerDpi()
-                    }
-                )
-            }
+        Row(Modifier.fillMaxWidth().padding(vertical = 8.dp)
+            .clip(RoundedCornerShape(20.dp)).background(Panel).padding(4.dp)) {
+            AuraTab(Icons.Outlined.Home, "Tổng quan", page == Page.Home) { page = Page.Home }
+            AuraTab(Icons.Outlined.Apps, "Ứng dụng", false, state.shizukuAllowed, onOpenMultiScreenApps)
+            AuraTab(Icons.Outlined.Tune, "Cài đặt", page != Page.Home) { page = Page.Settings }
         }
+    }
+}
 
-        Spacer(Modifier.height(16.dp))
+private enum class Page(val title: String) {
+    Home("FlipDeX"), Settings("Cài đặt"), Display("Màn hình"), Style("Giao diện")
+}
+
+@Composable
+private fun WorkspaceRow(icon: ImageVector, title: String, detail: String,
+    enabled: Boolean = true, onClick: () -> Unit) {
+    Row(Modifier.fillMaxWidth().alpha(if (enabled) 1f else .55f)
+        .clickable(enabled = enabled, onClick = onClick).padding(14.dp),
+        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+        Icon(icon, null, Modifier.background(KeySurface, RoundedCornerShape(14.dp)).padding(10.dp), tint = Lavender)
+        Column(Modifier.weight(1f)) {
+            Text(title, fontWeight = FontWeight.SemiBold, fontSize = 15.sp)
+            Text(detail, color = Muted, fontSize = 12.sp, lineHeight = 17.sp)
+        }
+        Icon(Icons.Outlined.ChevronRight, null, tint = Muted)
     }
 }
 
 @Composable
-private fun TouchpadCard(onExpand: () -> Unit) {
+private fun TouchpadCard(
+    sensitivity: Float,
+    osPreset: DesktopOsPreset,
+    naturalScroll: Boolean,
+    onExpand: () -> Unit,
+) {
     Card(
-        colors = CardDefaults.cardColors(containerColor = Color(0xFF171C26)),
+        colors = CardDefaults.cardColors(containerColor = Panel),
         shape = RoundedCornerShape(18.dp),
         modifier = Modifier.fillMaxWidth()
     ) {
@@ -451,68 +668,22 @@ private fun TouchpadCard(onExpand: () -> Unit) {
             ) {
                 Text("Touchpad nhanh", fontWeight = FontWeight.SemiBold, fontSize = 14.sp, color = Color.White)
                 Text(
-                    "Mở Touchpad Laptop ↗",
-                    color = Color(0xFF4DA3FF),
+                    "Mở Deck ↗",
+                    color = Lavender,
                     fontSize = 12.sp,
                     fontWeight = FontWeight.SemiBold,
                     modifier = Modifier.clickable { onExpand() }.padding(4.dp)
                 )
             }
-            Box(
+            LaptopTouchpadSurface(
+                sensitivity = sensitivity,
+                compact = true,
+                osPreset = osPreset,
+                naturalScroll = naturalScroll,
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(145.dp)
-                    .clip(RoundedCornerShape(14.dp))
-                    .background(Color(0xFF10141D))
-                    .border(1.dp, Color(0xFF2B3548), RoundedCornerShape(14.dp))
-                    .pointerInput(Unit) {
-                        detectDragGestures { change, dragAmount ->
-                            change.consume()
-                            DeskController.touchpadMove(dragAmount.x * 1.8f, dragAmount.y * 1.8f)
-                        }
-                    }
-                    .pointerInput(Unit) {
-                        detectTapGestures(
-                            onTap = { DeskController.touchpadClick(MotionEvent.BUTTON_PRIMARY, false) },
-                            onDoubleTap = { DeskController.touchpadClick(MotionEvent.BUTTON_PRIMARY, true) }
-                        )
-                    },
-                contentAlignment = Alignment.Center
-            ) {
-                Text("Vuốt di chuyển • Chạm = Trái • Chạm 2 lần = Đúp", color = Color(0xFF6B778D), fontSize = 12.sp)
-            }
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
-            ) {
-                OutlinedButton(
-                    onClick = { DeskController.touchpadClick(MotionEvent.BUTTON_PRIMARY, false) },
-                    modifier = Modifier.weight(1f),
-                    shape = RoundedCornerShape(10.dp)
-                ) { Text("Trái", fontSize = 12.sp) }
-
-                OutlinedButton(
-                    onClick = { DeskController.touchpadClick(MotionEvent.BUTTON_PRIMARY, true) },
-                    modifier = Modifier.weight(1f),
-                    shape = RoundedCornerShape(10.dp)
-                ) { Text("Đúp 2×", fontSize = 12.sp) }
-
-                OutlinedButton(
-                    onClick = { DeskController.touchpadClick(MotionEvent.BUTTON_SECONDARY, false) },
-                    modifier = Modifier.weight(1f),
-                    shape = RoundedCornerShape(10.dp)
-                ) { Text("Phải", fontSize = 12.sp) }
-
-                OutlinedButton(
-                    onClick = { DeskController.touchpadScroll(2f) },
-                    shape = RoundedCornerShape(10.dp)
-                ) { Text("▲", fontSize = 12.sp) }
-
-                OutlinedButton(
-                    onClick = { DeskController.touchpadScroll(-2f) },
-                    shape = RoundedCornerShape(10.dp)
-                ) { Text("▼", fontSize = 12.sp) }
-            }
+                    .height(210.dp)
+            )
         }
     }
 }
@@ -530,7 +701,7 @@ private fun StatusPill(active: Boolean, label: String) {
             Modifier
                 .size(8.dp)
                 .clip(CircleShape)
-                .background(if (active) Color(0xFF22C55E) else Color(0xFF9EA7B8))
+                .background(if (active) Color(0xFF22C55E) else Muted)
         )
         Spacer(Modifier.width(6.dp))
         Text(label, fontSize = 12.sp, color = Color.White, fontWeight = FontWeight.Medium)
@@ -563,14 +734,14 @@ private fun CheckRow(
             Spacer(Modifier.width(10.dp))
             Column {
                 Text(title, color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.Medium)
-                Text(subtitle, color = Color(0xFF9EA7B8), fontSize = 12.sp)
+                Text(subtitle, color = Muted, fontSize = 12.sp)
             }
         }
         if (actionLabel != null) {
             Spacer(Modifier.width(8.dp))
             Text(
                 text = actionLabel,
-                color = Color(0xFF4DA3FF),
+                color = Lavender,
                 fontSize = 13.sp,
                 fontWeight = FontWeight.SemiBold,
                 modifier = Modifier
@@ -583,10 +754,30 @@ private fun CheckRow(
 }
 
 @Composable
+private fun CoverPowerRow(state: DeskState, onChange: (Boolean) -> Unit) {
+    ToggleRow(
+        title = "Màn hình Cover",
+        subtitle = when {
+            state.virtualDisplayId < 0 -> "Khởi động DeX để điều khiển màn hình phụ"
+            !state.shizukuAllowed -> "Cần kết nối Shizuku"
+            !state.coverAvailable -> "Mở điện thoại để điều khiển màn hình phụ"
+            state.coverBusy -> "Đang chuyển trạng thái…"
+            state.coverError != null -> state.coverError
+            state.coverOn -> "Đang bật · Tắt riêng màn hình phụ trong phiên DeX"
+            else -> "Đang tắt · Màn hình chính và DeX vẫn hoạt động"
+        },
+        checked = state.coverOn,
+        enabled = state.virtualDisplayId >= 0 && state.shizukuAllowed && state.coverAvailable && !state.coverBusy,
+        onCheckedChange = onChange
+    )
+}
+
+@Composable
 private fun ToggleRow(
     title: String,
     subtitle: String,
     checked: Boolean,
+    enabled: Boolean = true,
     onCheckedChange: (Boolean) -> Unit,
 ) {
     Row(
@@ -596,8 +787,70 @@ private fun ToggleRow(
     ) {
         Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
             Text(title, color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.Medium)
-            Text(subtitle, color = Color(0xFF9EA7B8), fontSize = 12.sp)
+            Text(subtitle, color = Muted, fontSize = 12.sp)
         }
-        Switch(checked = checked, onCheckedChange = onCheckedChange)
+        Switch(checked = checked, enabled = enabled, onCheckedChange = onCheckedChange)
+    }
+}
+
+@Composable
+private fun ReadinessCard(
+    state: DeskState,
+    onRequestShizuku: () -> Unit,
+    onOpenAccessibility: () -> Unit,
+    onRefresh: () -> Unit,
+) {
+    val ctx = LocalContext.current
+    Card(
+        colors = CardDefaults.cardColors(containerColor = Panel),
+        shape = RoundedCornerShape(18.dp),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Text("Trạng thái hệ thống", fontWeight = FontWeight.SemiBold, fontSize = 16.sp, color = Color.White)
+
+            CheckRow(
+                title = "Shizuku",
+                subtitle = when {
+                    state.shizukuAllowed -> "Đã kết nối & được cấp quyền"
+                    state.shizukuRunning -> "Đang chạy — cần cấp quyền cho FlipDeX"
+                    else -> "Chưa chạy — khởi động qua ADB / Wireless Debugging"
+                },
+                ok = state.shizukuAllowed,
+                actionLabel = if (state.shizukuRunning && !state.shizukuAllowed) "Cấp quyền" else null,
+                onAction = onRequestShizuku
+            )
+
+            CheckRow(
+                title = "Hiển thị trên ứng dụng khác",
+                subtitle = if (state.overlayAllowed) "Cho phép dùng DeX không cần Trợ năng" else "Bật để dùng chuột trong Chrome",
+                ok = state.overlayAllowed,
+                actionLabel = if (!state.overlayAllowed) "Cấp quyền" else null,
+                onAction = {
+                    ctx.startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                        android.net.Uri.parse("package:${ctx.packageName}")))
+                }
+            )
+            CheckRow(
+                title = "Trợ năng FlipDeX",
+                subtitle = if (state.accessibilityReady) "Để rê chuột trong Chrome, cấp quyền hiển thị rồi tắt Trợ năng FlipDeX."
+                    else "Đang tắt · Dùng chế độ tương thích Chrome",
+                ok = state.accessibilityReady || state.overlayAllowed,
+                actionLabel = "Cài đặt",
+                onAction = onOpenAccessibility
+            )
+
+            CheckRow(
+                title = "Màn hình ngoài (HDMI / USB-C)",
+                subtitle = if (state.monitorId >= 0) {
+                    "${state.monitorName ?: "External"} • ${state.monitorWidth}×${state.monitorHeight} (Display #${state.monitorId})"
+                } else {
+                    "Chưa phát hiện màn hình ngoài"
+                },
+                ok = state.monitorId >= 0,
+                actionLabel = "Quét lại",
+                onAction = onRefresh
+            )
+        }
     }
 }

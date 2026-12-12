@@ -7,6 +7,11 @@ import android.view.KeyEvent
 import android.view.MotionEvent
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Fullscreen
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -43,7 +48,16 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import android.view.LayoutInflater
+import android.view.View
+import android.widget.TextView
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.viewinterop.AndroidView
+import dev.flipdex.R
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -64,6 +78,7 @@ import androidx.core.graphics.drawable.toBitmap
 import dev.flipdex.COVER_DISPLAY_ID
 import dev.flipdex.desk.DeskController
 import dev.flipdex.desk.DeskPrefs
+import dev.flipdex.desktop.core.DesktopOsPreset
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlin.math.abs
@@ -82,8 +97,28 @@ private data class CoverAppItem(
  * - Tab 2: Quick DeX & 3-Screen controls
  */
 class CoverLauncherActivity : ComponentActivity() {
+    private var page by mutableStateOf(CoverPage.APPS)
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        CoverPage.from(intent)?.let { page = it }
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        outState.putString("page", page.name)
+        super.onSaveInstanceState(outState)
+    }
+
+    override fun onResume() {
+        super.onResume()
+        DeskController.refreshState(this)
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        page = CoverPage.entries.firstOrNull { it.name == savedInstanceState?.getString("page") }
+            ?: CoverPage.from(intent) ?: CoverPage.APPS
         setContent {
             MaterialTheme(
                 colorScheme = darkColorScheme(
@@ -93,7 +128,7 @@ class CoverLauncherActivity : ComponentActivity() {
                 )
             ) {
                 Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
-                    CoverLauncherScreen()
+                    CoverLauncherScreen(page) { page = it }
                 }
             }
         }
@@ -101,12 +136,20 @@ class CoverLauncherActivity : ComponentActivity() {
 }
 
 @Composable
-private fun CoverLauncherScreen() {
+private fun CoverLauncherScreen(tab: CoverPage, select: (CoverPage) -> Unit) {
     val ctx = LocalContext.current
     val state by DeskController.state.collectAsState()
-    var tab by remember { mutableIntStateOf(0) }
-    var launchToDex by remember { mutableStateOf(false) }
-    var query by remember { mutableStateOf("") }
+    val shellState by DeskController.shellState.collectAsState()
+    var feedback by remember(state.running, tab) { mutableStateOf<String?>(null) }
+    val desktop = state.virtualDisplayId >= 0
+    var launchToDex by remember(desktop) { mutableStateOf(false) }
+    var previousDesktop by remember { mutableStateOf(desktop) }
+    LaunchedEffect(desktop) {
+        if (previousDesktop && !desktop) select(CoverPage.APPS)
+        previousDesktop = desktop
+    }
+    val search = remember { FocusRequester() }
+    var query by remember(desktop) { mutableStateOf("") }
     var apps by remember { mutableStateOf<List<CoverAppItem>>(emptyList()) }
 
     LaunchedEffect(Unit) {
@@ -126,27 +169,55 @@ private fun CoverLauncherScreen() {
         }
     }
 
+    val prefs = remember { DeskPrefs(ctx) }
+    var fullPad by rememberSaveable(tab) { mutableStateOf(tab == CoverPage.TOUCHPAD) }
+    if (tab == CoverPage.TOUCHPAD && fullPad) {
+        FullscreenTouchpad(prefs.touchpadSensitivity, prefs.naturalScroll, shellState.osPreset, compact = true) {
+            fullPad = false
+        }
+        return
+    }
+
     Column(
         modifier = Modifier
             .fillMaxSize()
             .padding(horizontal = 8.dp, vertical = 6.dp),
         verticalArrangement = Arrangement.spacedBy(6.dp)
     ) {
-        // Compact Top Tab Bar
-        Row(
+        // Reuse the native widget shortcuts during an active desktop session.
+        if (tab == CoverPage.APPS && desktop) {
+            AndroidView(
+                factory = { LayoutInflater.from(it).inflate(R.layout.flipdex_cover_widget, null) },
+                modifier = Modifier.fillMaxWidth().height(102.dp).testTag("cover_widget"),
+                update = { widget ->
+                    widget.findViewById<View>(R.id.widget_dex).setOnClickListener { select(CoverPage.DEX) }
+                    widget.findViewById<View>(R.id.widget_touchpad).setOnClickListener { select(CoverPage.TOUCHPAD) }
+                    widget.findViewById<TextView>(R.id.widget_apps).apply {
+                        text = "Tìm ứng dụng"
+                        setOnClickListener { search.requestFocus() }
+                    }
+                    widget.findViewById<TextView>(R.id.widget_status).text =
+                        if (state.virtualDisplayId >= 0) "DeX đang bật  ›" else "Mở DeX  ›"
+                },
+            )
+        } else if (tab != CoverPage.APPS) Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(5.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            CoverTab("⊞ Apps", selected = tab == 0, modifier = Modifier.weight(1f)) { tab = 0 }
-            CoverTab("🖱 Touchpad", selected = tab == 1, modifier = Modifier.weight(1f)) { tab = 1 }
-            CoverTab("⚙ DeX", selected = tab == 2, modifier = Modifier.weight(1f)) { tab = 2 }
+            CoverTab("⊞ Apps", selected = tab == CoverPage.APPS, modifier = Modifier.weight(1f)) { select(CoverPage.APPS) }
+            CoverTab("🖱 Touchpad", selected = tab == CoverPage.TOUCHPAD, modifier = Modifier.weight(1f)) { select(CoverPage.TOUCHPAD) }
+            CoverTab("⚙ DeX", selected = tab == CoverPage.DEX, modifier = Modifier.weight(1f)) { select(CoverPage.DEX) }
+            if (tab == CoverPage.TOUCHPAD) {
+                IconButton({ fullPad = true }, modifier = Modifier.size(36.dp)) {
+                    Icon(Icons.Outlined.Fullscreen, "Toàn màn hình")
+                }
+            }
         }
 
         when (tab) {
-            0 -> {
-                // Search + Target toggle (Cover vs DeX)
-                Row(
+            CoverPage.APPS -> {
+                if (desktop) Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(5.dp),
                     verticalAlignment = Alignment.CenterVertically
@@ -163,25 +234,23 @@ private fun CoverLauncherScreen() {
                             unfocusedBorderColor = Color(0xFF2B3548),
                         ),
                         shape = RoundedCornerShape(10.dp),
-                        modifier = Modifier.weight(1f).height(46.dp)
+                        modifier = Modifier.weight(1f).height(46.dp).focusRequester(search)
                     )
-                    if (state.virtualDisplayId >= 0) {
-                        Box(
-                            modifier = Modifier
-                                .height(46.dp)
-                                .clip(RoundedCornerShape(10.dp))
-                                .background(if (launchToDex) Color(0xFF28559A) else Color(0xFF245746))
-                                .clickable { launchToDex = !launchToDex }
-                                .padding(horizontal = 10.dp),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Text(
-                                text = if (launchToDex) "→ DeX" else "→ Phụ",
-                                color = Color.White,
-                                fontSize = 11.sp,
-                                fontWeight = FontWeight.Bold
-                            )
-                        }
+                    Box(
+                        modifier = Modifier
+                            .height(46.dp)
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(if (launchToDex) Color(0xFF28559A) else Color(0xFF245746))
+                            .clickable { launchToDex = !launchToDex }
+                            .padding(horizontal = 10.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = if (launchToDex) "→ DeX" else "→ Phụ",
+                            color = Color.White,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Bold
+                        )
                     }
                 }
 
@@ -195,10 +264,10 @@ private fun CoverLauncherScreen() {
 
                 LazyVerticalGrid(
                     columns = GridCells.Fixed(4),
-                    contentPadding = PaddingValues(bottom = 14.dp),
+                    contentPadding = PaddingValues(top = if (desktop) 0.dp else 6.dp, bottom = 20.dp),
                     horizontalArrangement = Arrangement.spacedBy(4.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp),
-                    modifier = Modifier.fillMaxSize()
+                    modifier = Modifier.fillMaxSize().testTag("cover_apps")
                 ) {
                     items(filtered, key = { it.packageName }) { app ->
                         Column(
@@ -215,7 +284,7 @@ private fun CoverLauncherScreen() {
                                 .padding(4.dp)
                         ) {
                             if (app.icon != null) {
-                                Image(bitmap = app.icon, contentDescription = app.label, modifier = Modifier.size(38.dp))
+                                Image(bitmap = app.icon, contentDescription = app.label, modifier = Modifier.size(if (desktop) 38.dp else 42.dp))
                             } else {
                                 Box(Modifier.size(38.dp).background(Color(0x33FFFFFF), RoundedCornerShape(10.dp)))
                             }
@@ -223,7 +292,7 @@ private fun CoverLauncherScreen() {
                             Text(
                                 text = app.label,
                                 color = Color.White,
-                                fontSize = 10.sp,
+                                fontSize = if (desktop) 10.sp else 11.sp,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                                 textAlign = TextAlign.Center
@@ -233,28 +302,31 @@ private fun CoverLauncherScreen() {
                 }
             }
 
-            1 -> {
+            CoverPage.TOUCHPAD -> {
                 LaptopTouchpadSurface(
-                    sensitivity = DeskPrefs(ctx).touchpadSensitivity,
+                    sensitivity = prefs.touchpadSensitivity,
                     compact = true,
+                    osPreset = shellState.osPreset,
+                    naturalScroll = prefs.naturalScroll,
+                    showClickpadButtons = false,
                     modifier = Modifier.fillMaxSize()
                 )
             }
 
-            2 -> {
+            CoverPage.DEX -> {
                 Column(
-                    modifier = Modifier.fillMaxSize().padding(4.dp),
+                    modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(4.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     Text(
-                        text = state.statusMessage,
+                        text = feedback ?: state.statusMessage,
                         color = Color(0xFFB7C2D4),
                         fontSize = 12.sp,
                         maxLines = 2
                     )
                     Button(
                         onClick = {
-                            if (state.running) DeskController.stop() else DeskController.start()
+                            if (state.running) DeskController.stop() else feedback = DeskController.start(ctx)
                         },
                         colors = ButtonDefaults.buttonColors(
                             containerColor = if (state.running) Color(0xFFE05252) else Color(0xFF3A8BFF)
@@ -304,10 +376,38 @@ private fun CoverLauncherScreen() {
 
                     Row(
                         modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(5.dp)
+                    ) {
+                        DesktopOsPreset.entries.forEach { preset ->
+                            val selected = shellState.osPreset == preset
+                            Button(
+                                onClick = { DeskController.setOsPreset(ctx, preset) },
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = if (selected) Color(0xFF2D7FF9) else Color(0xFF232C3D)
+                                ),
+                                shape = RoundedCornerShape(9.dp),
+                                modifier = Modifier.weight(1f).height(34.dp),
+                                contentPadding = PaddingValues(0.dp)
+                            ) {
+                                Text(
+                                    text = when (preset) {
+                                        DesktopOsPreset.DEFAULT -> "Mặc định"
+                                        DesktopOsPreset.WINDOWS_11 -> "Win 11"
+                                        DesktopOsPreset.MACOS -> " macOS"
+                                    },
+                                    fontSize = 11.sp,
+                                    color = Color.White,
+                                )
+                            }
+                        }
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
                         OutlinedButton(
-                            onClick = { DeskController.openRecents() },
+                            onClick = { DeskController.openOverview() },
                             enabled = state.running,
                             shape = RoundedCornerShape(10.dp),
                             modifier = Modifier.weight(1f).height(38.dp),

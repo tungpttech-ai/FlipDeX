@@ -1,0 +1,12 @@
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/cover_cell" android:orientation="vertical"
+    android:layout_width="match_parent" android:layout_height="68dp"
+    android:gravity="center" android:paddingHorizontal="3dp">
+    <ImageView android:id="@+id/cover_icon" android:layout_width="42dp"
+        android:layout_height="42dp" android:contentDescription="@null" />
+    <TextView android:id="@+id/cover_label" android:layout_width="match_parent"
+        android:layout_height="wrap_content" android:layout_marginTop="3dp"
+        android:gravity="center" android:ellipsize="end" android:maxLines="1"
+        android:textColor="#FFFFFFFF" android:textSize="11sp" android:fontFamily="sans-serif-medium"
+        android:shadowColor="#FF000000" android:shadowDy="1" android:shadowRadius="5" />
+</LinearLayout>

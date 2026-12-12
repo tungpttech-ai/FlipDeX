@@ -2,4 +2,10 @@
 <resources>
     <string name="app_name">FlipDeX</string>
     <string name="accessibility_description">Hiển thị màn hình Samsung DeX, con trỏ chuột và thanh tác vụ trên màn hình ngoài (HDMI / USB-C) cho Galaxy Z Flip 5.</string>
+    <string name="cover_widget_description">Tất cả ứng dụng trên màn hình phụ</string>
+    <string name="widget_dex">DeX  ›</string>
+    <string name="widget_touchpad">Touchpad</string>
+    <string name="widget_apps">Ứng dụng</string>
+    <string name="lock_apps_description">Mở lưới ứng dụng FlipDeX sau khi mở khóa</string>
+    <string name="lock_apps_label">FlipDeX · Ứng dụng</string>
 </resources>

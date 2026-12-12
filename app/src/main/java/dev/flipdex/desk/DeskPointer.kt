@@ -15,17 +15,19 @@ import android.view.WindowManager
 import android.widget.ImageView
 
 /**
- * Draws the mouse pointer in its own translucent TYPE_ACCESSIBILITY_OVERLAY window above the DeX surface.
+ * Draws the mouse pointer in its own translucent overlay window above the DeX surface.
  * Uses Android's native system pointer icons with a crisp fallback arrow if loading fails.
  */
 class DeskPointer(private val view: ImageView, iconContext: Context) {
     private class Icon(val drawable: Drawable, val hotX: Float, val hotY: Float)
 
     private val fallback = Icon(FallbackArrowDrawable(), 2f, 2f)
-    private val icons = NAMES.keys.associateWith { load(iconContext, it) }
+    private var icons = NAMES.keys.associateWith { load(iconContext, it) }
     private var type = -1
     private var x = 0f
     private var y = 0f
+    private var deskX = 0f
+    private var deskY = 0f
     private var down = false
 
     @Volatile
@@ -35,16 +37,31 @@ class DeskPointer(private val view: ImageView, iconContext: Context) {
             view.post { update() }
         }
 
+    var systemIcon = PointerIcon.TYPE_ARROW
+        set(value) {
+            field = value
+            update()
+        }
+
     var overText = false
         set(value) {
             field = value
             update()
         }
 
-    fun moved(x: Float, y: Float, down: Boolean) {
-        this.x = x
-        this.y = y
+    fun moved(screenX: Float, screenY: Float, down: Boolean, virtualX: Float = screenX, virtualY: Float = screenY) {
+        this.x = screenX
+        this.y = screenY
+        this.deskX = virtualX
+        this.deskY = virtualY
         this.down = down
+        update()
+    }
+
+    fun updateDensity(dpi: Int) {
+        val ctx = view.context.createConfigurationContext(android.content.res.Configuration().apply { densityDpi = dpi })
+        icons = NAMES.keys.associateWith { load(ctx, it) }
+        type = -1
         update()
     }
 
@@ -64,20 +81,24 @@ class DeskPointer(private val view: ImageView, iconContext: Context) {
     private fun pick(): Int {
         if (windows.any { it.starting }) return PointerIcon.TYPE_WAIT
         resizeAt()?.let { return it }
-        return if (overText) PointerIcon.TYPE_TEXT else PointerIcon.TYPE_ARROW
+        return when {
+            overText -> PointerIcon.TYPE_TEXT
+            systemIcon in NAMES -> systemIcon
+            else -> PointerIcon.TYPE_ARROW
+        }
     }
 
     private fun resizeAt(): Int? {
         for (w in windows) {
             val b = w.bounds
             if (!w.visible || b.isEmpty) continue
-            if (x < b.left - EDGE_OUT || x > b.right + EDGE_OUT || y < b.top - EDGE_OUT || y > b.bottom + EDGE_OUT) {
+            if (deskX < b.left - EDGE_OUT || deskX > b.right + EDGE_OUT || deskY < b.top - EDGE_OUT || deskY > b.bottom + EDGE_OUT) {
                 continue
             }
-            val l = x < b.left + EDGE_IN
-            val r = x > b.right - EDGE_IN
-            val t = y < b.top + EDGE_IN
-            val bt = y > b.bottom - EDGE_IN
+            val l = deskX < b.left + EDGE_IN
+            val r = deskX > b.right - EDGE_IN
+            val t = deskY < b.top + EDGE_IN
+            val bt = deskY > b.bottom - EDGE_IN
             return when {
                 (l && t) || (r && bt) -> PointerIcon.TYPE_TOP_LEFT_DIAGONAL_DOUBLE_ARROW
                 (r && t) || (l && bt) -> PointerIcon.TYPE_TOP_RIGHT_DIAGONAL_DOUBLE_ARROW
@@ -144,6 +165,8 @@ class DeskPointer(private val view: ImageView, iconContext: Context) {
         val NAMES = mapOf(
             PointerIcon.TYPE_ARROW to "pointer_arrow",
             PointerIcon.TYPE_WAIT to "pointer_wait",
+            PointerIcon.TYPE_HAND to "pointer_hand",
+            PointerIcon.TYPE_CROSSHAIR to "pointer_crosshair",
             PointerIcon.TYPE_TEXT to "pointer_text",
             PointerIcon.TYPE_HORIZONTAL_DOUBLE_ARROW to "pointer_horizontal_double_arrow",
             PointerIcon.TYPE_VERTICAL_DOUBLE_ARROW to "pointer_vertical_double_arrow",

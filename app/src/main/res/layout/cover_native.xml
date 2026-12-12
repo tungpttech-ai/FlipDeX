@@ -1,0 +1,16 @@
+<FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent" android:layout_height="match_parent"
+    android:background="@android:color/transparent">
+    <GridView android:id="@+id/cover_grid" android:layout_width="match_parent"
+        android:layout_height="match_parent" android:numColumns="4"
+        android:stretchMode="columnWidth" android:gravity="center"
+        android:paddingHorizontal="4dp" android:paddingTop="10dp"
+        android:paddingBottom="45dp" android:clipToPadding="true"
+        android:scrollbars="none" android:verticalSpacing="4dp"
+        android:background="@android:color/transparent" />
+    <TextView android:id="@+id/cover_empty" android:layout_width="match_parent"
+        android:layout_height="match_parent" android:gravity="center"
+        android:drawableTop="@drawable/ic_desk_desktop" android:paddingTop="48dp"
+        android:text="@string/cover_widget_description" android:textSize="16sp"
+        android:textColor="#FFFFFF" android:shadowColor="#FF000000" android:shadowRadius="5" />
+</FrameLayout>

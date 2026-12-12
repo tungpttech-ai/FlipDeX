@@ -1,75 +1,63 @@
 package dev.flipdex.ui
 
 import android.os.Bundle
-import android.os.SystemClock
 import android.view.KeyEvent
-import android.view.MotionEvent
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
-import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.awaitFirstDown
-import androidx.compose.foundation.gestures.waitForUpOrCancellation
 import androidx.compose.foundation.horizontalScroll
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.PaddingValues
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxHeight
-import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.navigationBarsPadding
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.statusBarsPadding
-import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.ArrowBack
+import androidx.compose.material.icons.automirrored.outlined.AlignHorizontalLeft
+import androidx.compose.material.icons.automirrored.outlined.AlignHorizontalRight
+import androidx.compose.material.icons.automirrored.outlined.ViewQuilt
+import androidx.compose.material.icons.automirrored.outlined.Undo
+import androidx.compose.material.icons.outlined.*
 import androidx.compose.material3.Button
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.flipdex.desk.DeskController
 import dev.flipdex.desk.DeskPrefs
-import kotlin.math.abs
-import kotlin.math.hypot
+import dev.flipdex.desktop.core.KeyChord
+import dev.flipdex.desktop.core.ShellPanel
+import dev.flipdex.desktop.core.ShortcutRouter
+import dev.flipdex.desktop.core.SnapLayout
 
 class TouchpadDeckActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         val prefs = DeskPrefs(this)
         setContent {
-            MaterialTheme(
-                colorScheme = darkColorScheme(
-                    primary = Color(0xFF4DA3FF),
-                    background = Color(0xFF0A0D12),
-                    surface = Color(0xFF141923),
-                )
-            ) {
+            MaterialTheme(colorScheme = AuraColors) {
                 Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
                     LaptopTouchpadScreen(prefs = prefs, onClose = { finish() })
                 }
@@ -80,17 +68,15 @@ class TouchpadDeckActivity : ComponentActivity() {
 
 @Composable
 private fun LaptopTouchpadScreen(prefs: DeskPrefs, onClose: () -> Unit) {
+    val shellState by DeskController.shellState.collectAsState()
     var sensitivity by remember { mutableFloatStateOf(prefs.touchpadSensitivity) }
-    var showKeyboard by remember { mutableStateOf(false) }
+    val naturalScroll = remember { prefs.naturalScroll }
+    var fullScreenPad by rememberSaveable { mutableStateOf(false) }
+    var isTouchingPad by remember { mutableStateOf(false) }
+    var mode by rememberSaveable { mutableStateOf(DeckMode.Shortcuts) }
     var showTextBar by remember { mutableStateOf(false) }
     var showSettings by remember { mutableStateOf(false) }
-    var textInput by remember { mutableStateOf("") }
-
-    var activePoints by remember { mutableStateOf<List<Offset>>(emptyList()) }
-    var isTapDragging by remember { mutableStateOf(false) }
-    var leftPressed by remember { mutableStateOf(false) }
-    var rightPressed by remember { mutableStateOf(false) }
-    var gestureHint by remember { mutableStateOf("Touchpad Laptop • 1 ngón di/chạm • 2 ngón phải/cuộn • 3 ngón đa nhiệm") }
+    var textInput by rememberSaveable { mutableStateOf("") }
 
     // Sticky PC modifiers for Deck keyboard
     var ctrlOn by remember { mutableStateOf(false) }
@@ -108,137 +94,213 @@ private fun LaptopTouchpadScreen(prefs: DeskPrefs, onClose: () -> Unit) {
     }
 
     fun sendDeckKey(keyCode: Int, extraMeta: Int = 0) {
-        DeskController.sendKeyEvent(keyCode, currentMeta() or extraMeta)
+        val totalMeta = currentMeta() or extraMeta
+        val chord = KeyChord(
+            keyCode = keyCode,
+            isDown = true,
+            ctrl = (totalMeta and KeyEvent.META_CTRL_ON) != 0,
+            alt = (totalMeta and KeyEvent.META_ALT_ON) != 0,
+            shift = (totalMeta and KeyEvent.META_SHIFT_ON) != 0,
+            meta = (totalMeta and KeyEvent.META_META_ON) != 0,
+        )
+        val routed = ShortcutRouter.route(
+            chord = chord,
+            preset = shellState.osPreset,
+            switcherActive = shellState.activePanel == ShellPanel.ALT_TAB_HUD,
+        )
+        if (routed != null) {
+            DeskController.executeShortcutCommand(routed)
+            if (routed is dev.flipdex.desktop.core.ShortcutCommand.CycleSwitcher) {
+                DeskController.commitAltTab()
+            }
+        } else {
+            DeskController.sendKeyEvent(keyCode, totalMeta)
+        }
         ctrlOn = false
         altOn = false
         shiftOn = false
         metaOn = false
     }
 
-    DisposableEffect(Unit) {
-        onDispose {
-            if (isTapDragging || leftPressed) {
-                DeskController.touchpadButton(MotionEvent.BUTTON_PRIMARY, false)
-            }
-            if (rightPressed) {
-                DeskController.touchpadButton(MotionEvent.BUTTON_SECONDARY, false)
-            }
+    if (fullScreenPad) {
+        FullscreenTouchpad(sensitivity, naturalScroll, shellState.osPreset, compact = false) {
+            fullScreenPad = false
         }
+        return
     }
+    BackHandler(showTextBar || showSettings) {
+        showTextBar = false
+        showSettings = false
+    }
+    BoxWithConstraints(Modifier.fillMaxSize().systemBarsPadding().imePadding()
+        .padding(horizontal = 12.dp, vertical = 6.dp)) {
+        val availableHeight = maxHeight
+        val short = availableHeight < 560.dp
+        Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                IconButton(onClose, enabled = !isTouchingPad) {
+                    Icon(Icons.AutoMirrored.Outlined.ArrowBack, "Trở về")
+                }
+                Text("Deck", fontSize = 22.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+                IconButton({ showTextBar = !showTextBar; showSettings = false }, enabled = !isTouchingPad) {
+                    Icon(Icons.Outlined.Translate, "Gõ tiếng Việt", tint = if (showTextBar) Lavender else Muted)
+                }
+                IconButton({ showSettings = !showSettings; showTextBar = false }, enabled = !isTouchingPad) {
+                    Icon(Icons.Outlined.Tune, "Tốc độ chuột", tint = if (showSettings) Lavender else Muted)
+                }
+                IconButton({
+                    fullScreenPad = true
+                    showTextBar = false
+                    showSettings = false
+                }, enabled = !isTouchingPad) {
+                    Icon(Icons.Outlined.Fullscreen, "Toàn màn hình")
+                }
+            }
+            if (showSettings) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(Panel)
+                        .padding(horizontal = 12.dp, vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text("Tốc độ chuột ${String.format("%.1f", sensitivity)}×", color = Color(0xFFA0AEC0), fontSize = 12.sp)
+                    Spacer(Modifier.width(10.dp))
+                    Slider(
+                        value = sensitivity,
+                        onValueChange = { sensitivity = it; prefs.touchpadSensitivity = it },
+                        valueRange = 0.8f..3.5f,
+                        modifier = Modifier.weight(1f).height(28.dp)
+                    )
+                }
+            }
 
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .statusBarsPadding()
-            .navigationBarsPadding()
-            .padding(horizontal = 10.dp, vertical = 8.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp)
-    ) {
-        // Slim top toolbar
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .horizontalScroll(rememberScrollState()),
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            MiniChip("✕", Color(0xFF4A2024)) { onClose() }
-            MiniChip("◀ Back") { DeskController.sendKeyEvent(KeyEvent.KEYCODE_BACK) }
-            MiniChip("● Home") { DeskController.sendKeyEvent(KeyEvent.KEYCODE_HOME) }
-            MiniChip("▢ Đa nhiệm") { DeskController.openRecents() }
-            MiniChip("⊞ Apps") { DeskController.openAppDrawer() }
-            MiniChip(
-                label = if (showKeyboard) "⌨ Ẩn Deck" else "⌨ Phím Deck",
-                bg = if (showKeyboard) Color(0xFF28559A) else Color(0xFF1C2331)
-            ) { showKeyboard = !showKeyboard }
-            MiniChip(
-                label = "Aa Gõ TV",
-                bg = if (showTextBar) Color(0xFF28559A) else Color(0xFF1C2331)
-            ) { showTextBar = !showTextBar }
-            MiniChip(
-                label = "⚙ ${String.format("%.1f", sensitivity)}×",
-                bg = if (showSettings) Color(0xFF28559A) else Color(0xFF1C2331)
-            ) { showSettings = !showSettings }
-        }
+            if (showTextBar) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    OutlinedTextField(
+                        value = textInput,
+                        onValueChange = { textInput = it },
+                        singleLine = true,
+                        placeholder = { Text("Nhập tiếng Việt / văn bản gửi sang DeX...", fontSize = 13.sp, color = Color(0xFF8B95A8)) },
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedTextColor = Color.White,
+                            unfocusedTextColor = Color.White,
+                            focusedBorderColor = Lavender,
+                            unfocusedBorderColor = Color(0xFF2C364A),
+                        ),
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier.weight(1f)
+                    )
+                    Button(
+                        onClick = {
+                            if (textInput.isNotEmpty()) {
+                                DeskController.sendText(textInput)
+                                textInput = ""
+                            }
+                        },
+                        shape = RoundedCornerShape(10.dp),
+                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 12.dp)
+                    ) {
+                        Text("Gửi", fontSize = 13.sp)
+                    }
+                }
+            }
 
-        if (showSettings) {
-            Row(
+            if (!showTextBar && mode == DeckMode.Shortcuts) {
+                val ctrl = KeyEvent.META_CTRL_ON or KeyEvent.META_CTRL_LEFT_ON
+                val keys = listOf(
+                    Action(Icons.Outlined.Search, "Tìm kiếm") { DeskController.openSearchOrStart() },
+                    Action(Icons.Outlined.Dashboard, "Đa nhiệm") { DeskController.openOverview() },
+                    Action(Icons.Outlined.Monitor, "Desktop") { DeskController.toggleShowDesktop() },
+                    Action(Icons.AutoMirrored.Outlined.AlignHorizontalLeft, "Nửa trái") { DeskController.snapFocused(SnapLayout.LEFT) },
+                    Action(Icons.Outlined.CropFree, "Phóng to") { DeskController.snapFocused(SnapLayout.MAXIMIZE) },
+                    Action(Icons.AutoMirrored.Outlined.AlignHorizontalRight, "Nửa phải") { DeskController.snapFocused(SnapLayout.RIGHT) },
+                    Action(Icons.Outlined.ContentCopy, "Sao chép") { sendDeckKey(KeyEvent.KEYCODE_C, ctrl) },
+                    Action(Icons.Outlined.ContentPaste, "Dán") { sendDeckKey(KeyEvent.KEYCODE_V, ctrl) },
+                    Action(Icons.AutoMirrored.Outlined.Undo, "Hoàn tác") { sendDeckKey(KeyEvent.KEYCODE_Z, ctrl) }
+                )
+                if (short) {
+                    Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        keys.forEachIndexed { i, key -> Tile(key, Modifier.width(98.dp), i == 0, !isTouchingPad) }
+                    }
+                } else {
+                    keys.chunked(3).forEach { line ->
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            line.forEach { key ->
+                                Tile(key, Modifier.weight(1f).heightIn(min = if (availableHeight < 700.dp) 64.dp else 84.dp),
+                                    key == keys.first(), !isTouchingPad)
+                            }
+                        }
+                    }
+                }
+            }
+            if (!showTextBar && mode == DeckMode.Pad) {
+                OutlinedButton(onClick = { DeskController.togglePanel(ShellPanel.SNAP_LAYOUTS) },
+                    enabled = !isTouchingPad, modifier = Modifier.fillMaxWidth()) {
+                    Icon(Icons.AutoMirrored.Outlined.ViewQuilt, null)
+                    Text("Chia cửa sổ", Modifier.padding(start = 8.dp))
+                }
+            }
+            // Laptop Clickpad Surface (1/2/3/4-finger Precision gestures + inertia)
+            LaptopTouchpadSurface(
+                sensitivity = sensitivity,
+                compact = false,
+                osPreset = shellState.osPreset,
+                naturalScroll = naturalScroll,
+                showClickpadButtons = mode != DeckMode.Keyboard && !short,
+                allowTextInput = showTextBar,
+                onPointerActiveChange = { isTouchingPad = it },
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clip(RoundedCornerShape(10.dp))
-                    .background(Color(0xFF141923))
-                    .padding(horizontal = 12.dp, vertical = 4.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text("Tốc độ chuột ${String.format("%.1f", sensitivity)}×", color = Color(0xFFA0AEC0), fontSize = 12.sp)
-                Spacer(Modifier.width(10.dp))
-                Slider(
-                    value = sensitivity,
-                    onValueChange = { sensitivity = it; prefs.touchpadSensitivity = it },
-                    valueRange = 0.8f..3.5f,
-                    modifier = Modifier.weight(1f).height(28.dp)
-                )
-            }
-        }
+                    .weight(1f)
+            )
 
-        if (showTextBar) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                OutlinedTextField(
-                    value = textInput,
-                    onValueChange = { textInput = it },
-                    singleLine = true,
-                    placeholder = { Text("Nhập tiếng Việt / văn bản gửi sang DeX...", fontSize = 13.sp, color = Color(0xFF8B95A8)) },
-                    colors = OutlinedTextFieldDefaults.colors(
-                        focusedTextColor = Color.White,
-                        unfocusedTextColor = Color.White,
-                        focusedBorderColor = Color(0xFF4DA3FF),
-                        unfocusedBorderColor = Color(0xFF2C364A),
-                    ),
-                    shape = RoundedCornerShape(12.dp),
-                    modifier = Modifier.weight(1f)
-                )
-                Button(
-                    onClick = {
-                        if (textInput.isNotEmpty()) {
-                            DeskController.sendText(textInput)
-                            textInput = ""
-                        }
-                    },
-                    shape = RoundedCornerShape(10.dp),
-                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 12.dp)
-                ) {
-                    Text("Gửi", fontSize = 13.sp)
+            // Optional collapsible Deck Keyboard Panel
+            if (mode == DeckMode.Keyboard && !showTextBar) {
+                Column(Modifier.heightIn(max = (availableHeight - (if (showSettings) 215.dp else 165.dp)).coerceAtLeast(80.dp)).verticalScroll(rememberScrollState())) {
+                    DeckKeyboardPanel(
+                        ctrlOn = ctrlOn,
+                        altOn = altOn,
+                        shiftOn = shiftOn,
+                        metaOn = metaOn,
+                        onToggleCtrl = { ctrlOn = !ctrlOn },
+                        onToggleAlt = { altOn = !altOn },
+                        onToggleShift = { shiftOn = !shiftOn },
+                        onToggleMeta = { metaOn = !metaOn },
+                        onKey = { code, extra -> sendDeckKey(code, extra) }
+                    )
+                }
+            }
+            if (!showTextBar) {
+                Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(20.dp)).background(Panel).padding(4.dp)) {
+                    AuraTab(Icons.Outlined.TouchApp, "Touchpad", mode == DeckMode.Pad, !isTouchingPad) { mode = DeckMode.Pad }
+                    AuraTab(Icons.Outlined.Keyboard, "Bàn phím", mode == DeckMode.Keyboard, !isTouchingPad) { mode = DeckMode.Keyboard }
+                    AuraTab(Icons.Outlined.GridView, "Phím tắt", mode == DeckMode.Shortcuts, !isTouchingPad) { mode = DeckMode.Shortcuts }
                 }
             }
         }
+    }
+}
 
-        // Laptop Clickpad Surface (1/2/3/4-finger Precision gestures + integrated clickpad buttons)
-        LaptopTouchpadSurface(
-            sensitivity = sensitivity,
-            compact = false,
-            modifier = Modifier
-                .fillMaxWidth()
-                .weight(1f)
-        )
+private enum class DeckMode { Pad, Keyboard, Shortcuts }
 
-        // Optional collapsible Deck Keyboard Panel
-        if (showKeyboard) {
-            DeckKeyboardPanel(
-                ctrlOn = ctrlOn,
-                altOn = altOn,
-                shiftOn = shiftOn,
-                metaOn = metaOn,
-                onToggleCtrl = { ctrlOn = !ctrlOn },
-                onToggleAlt = { altOn = !altOn },
-                onToggleShift = { shiftOn = !shiftOn },
-                onToggleMeta = { metaOn = !metaOn },
-                onKey = { code, extra -> sendDeckKey(code, extra) }
-            )
-        }
+private class Action(val icon: ImageVector, val label: String, val run: () -> Unit)
+
+@Composable
+private fun Tile(action: Action, modifier: Modifier, primary: Boolean, enabled: Boolean) {
+    Column(
+        modifier.clip(RoundedCornerShape(15.dp)).background(if (primary) Lavender else Panel)
+            .clickable(enabled = enabled, onClick = action.run).padding(horizontal = 10.dp, vertical = 8.dp),
+        verticalArrangement = Arrangement.spacedBy(5.dp, Alignment.CenterVertically)
+    ) {
+        Icon(action.icon, null, tint = if (primary) Ink else Lavender)
+        Text(action.label, color = if (primary) Ink else Color.White,
+            fontSize = 13.sp, lineHeight = 17.sp, fontWeight = FontWeight.SemiBold)
     }
 }
 
@@ -258,7 +320,7 @@ private fun DeckKeyboardPanel(
         modifier = Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(14.dp))
-            .background(Color(0xFF141923))
+            .background(Panel)
             .padding(6.dp),
         verticalArrangement = Arrangement.spacedBy(5.dp)
     ) {
@@ -353,33 +415,19 @@ private fun DeckKey(
 ) {
     Box(
         modifier = modifier
-            .height(35.dp)
+            .height(39.dp)
             .clip(RoundedCornerShape(8.dp))
-            .background(if (active) Color(0xFF3A8BFF) else Color(0xFF222A3A))
+            .background(if (active) Lavender else KeySurface)
             .clickable { onClick() }
-            .padding(horizontal = 8.dp),
+            .padding(horizontal = 4.dp),
         contentAlignment = Alignment.Center
     ) {
         Text(
             text = label,
-            color = Color.White,
+            color = if (active) Ink else Color.White,
             fontSize = 12.sp,
             fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
             maxLines = 1
         )
-    }
-}
-
-@Composable
-private fun MiniChip(label: String, bg: Color = Color(0xFF1C2331), onClick: () -> Unit) {
-    Box(
-        modifier = Modifier
-            .clip(RoundedCornerShape(10.dp))
-            .background(bg)
-            .clickable { onClick() }
-            .padding(horizontal = 10.dp, vertical = 7.dp),
-        contentAlignment = Alignment.Center
-    ) {
-        Text(label, color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Medium)
     }
 }

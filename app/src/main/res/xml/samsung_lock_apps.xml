@@ -1,0 +1,2 @@
+<samsung-appwidget-provider display="sub_screen"
+    parentComponent="dev.flipdex/dev.flipdex.ui.CoverWidget" />

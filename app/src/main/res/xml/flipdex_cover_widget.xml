@@ -1,0 +1,11 @@
+<appwidget-provider xmlns:android="http://schemas.android.com/apk/res/android"
+    android:initialLayout="@layout/cover_native"
+    android:previewLayout="@layout/cover_native"
+    android:description="@string/cover_widget_description"
+    android:minWidth="352dp"
+    android:minHeight="339dp"
+    android:minResizeWidth="240dp"
+    android:minResizeHeight="180dp"
+    android:resizeMode="horizontal|vertical"
+    android:updatePeriodMillis="1800000"
+    android:widgetCategory="keyguard" />

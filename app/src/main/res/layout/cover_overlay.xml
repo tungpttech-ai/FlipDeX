@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="wrap_content" android:layout_height="wrap_content"
+    android:orientation="horizontal" android:gravity="center_vertical"
+    android:background="@drawable/cover_widget_panel" android:padding="4dp">
+    <ImageButton
+        android:id="@+id/cover_handle" android:layout_width="44dp" android:layout_height="44dp"
+        android:src="@drawable/ic_desk_desktop" android:background="@drawable/cover_widget_button"
+        android:contentDescription="Thu gọn FlipDeX" />
+    <LinearLayout android:id="@+id/cover_actions"
+        android:layout_width="wrap_content" android:layout_height="44dp"
+        android:orientation="horizontal">
+        <TextView android:id="@+id/widget_dex" android:layout_width="58dp" android:layout_height="match_parent"
+            android:gravity="center" android:text="DeX" android:textStyle="bold"
+            android:textColor="#C4BCFF" android:textSize="14sp" />
+        <TextView android:id="@+id/widget_touchpad" android:layout_width="82dp" android:layout_height="match_parent"
+            android:gravity="center" android:text="@string/widget_touchpad"
+            android:textColor="#FFFFFF" android:textSize="12sp" />
+        <TextView android:id="@+id/widget_apps" android:layout_width="82dp" android:layout_height="match_parent"
+            android:gravity="center" android:text="@string/widget_apps"
+            android:textColor="#FFFFFF" android:textSize="12sp" />
+    </LinearLayout>
+</LinearLayout>

@@ -1,8 +1,11 @@
 package dev.flipdex.ui
 
-import android.os.SystemClock
+import android.util.Log
 import android.view.KeyEvent
 import android.view.MotionEvent
+import android.view.WindowManager
+import androidx.activity.compose.LocalActivity
+import androidx.compose.runtime.collectAsState
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -17,10 +20,18 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.displayCutoutPadding
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.OpenWith
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconToggleButton
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -30,417 +41,299 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.flipdex.desk.DeskController
-import kotlin.math.abs
-import kotlin.math.hypot
+import dev.flipdex.desktop.core.DesktopOsPreset
+import dev.flipdex.desktop.core.GestureOutput
+import dev.flipdex.desktop.core.GestureStateMachine
+import dev.flipdex.desktop.core.ShellPanel
+import dev.flipdex.desktop.core.TouchPoint
+import dev.flipdex.desktop.core.TouchpadConfig
+import androidx.compose.runtime.withFrameMillis
 
 /**
- * Full Laptop Precision Touchpad (Windows Precision / macOS style):
- * - 1 finger: Glide (accelerated), Tap (Left Click), Double-Tap (Double Click), Double-Tap & Drag (Drag windows)
- * - 2 fingers: Tap (Right Click), Swipe Vertical (V-Scroll), Swipe Horizontal (H-Scroll), Pinch In/Out (Ctrl - / Ctrl +)
- * - 3 fingers: Tap (App Drawer), Swipe Up (Recents), Swipe Down (Desktop/Home), Swipe Left/Right (Alt+Tab / Alt+Shift+Tab)
- * - 4 fingers: Tap (Back), Swipe Left/Right (Browser Back / Forward)
- * - Integrated bottom Left / Right clickpad zones supporting real press-and-hold
+ * Full Laptop Precision Touchpad (macOS Force Touch / Windows Precision style) powered by [GestureStateMachine]:
+ * - 1 finger: Accelerated glide, Tap (Left Click), Double-Tap, Explicit drag
+ * - 2 fingers: Tap (Right Click), Smooth V+H Scroll with Inertia/Momentum (Natural or Classic), Pinch-to-Zoom, Fast Back/Forward
+ * - 3 fingers: Tap (Spotlight / Start Menu), Swipe Up (Mission Control / Task View), Swipe Down (Show Desktop), Swipe Left/Right (Switch Window)
+ * - 4 fingers: Tap (Control Center / Quick Settings), Swipe Left/Right/Up/Down (Snap Left / Right / Maximize / Minimize)
+ * - Integrated bottom Left / Right clickpad buttons with press-and-hold support
  */
 @Composable
 fun LaptopTouchpadSurface(
     sensitivity: Float,
     modifier: Modifier = Modifier,
     compact: Boolean = false,
-    buttonHeight: Dp = if (compact) 42.dp else 60.dp,
+    osPreset: DesktopOsPreset = DesktopOsPreset.WINDOWS_11,
+    naturalScroll: Boolean = osPreset == DesktopOsPreset.MACOS,
+    showClickpadButtons: Boolean = !compact,
+    buttonHeight: Dp = if (compact) 36.dp else 52.dp,
     cornerRadius: Dp = if (compact) 14.dp else 22.dp,
+    allowTextInput: Boolean = false,
+    onPointerActiveChange: (Boolean) -> Unit = {},
+    onOutput: (GestureOutput) -> Unit = ::dispatchDefaultGestureOutput,
 ) {
+    val window = LocalActivity.current?.window
+    val desktop by DeskController.state.collectAsState()
+    val keepDesktopFocus = desktop.virtualDisplayId >= 0 && !allowTextInput
+    DisposableEffect(window, keepDesktopFocus) {
+        // A focusable phone window makes Chrome dismiss its menu on the next ACTION_DOWN.
+        val flag = WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
+        val changed = keepDesktopFocus && window != null && window.attributes.flags and flag == 0
+        if (changed) window?.addFlags(flag)
+        onDispose { if (changed) window?.clearFlags(flag) }
+    }
+
+    val slopScale = if (compact) 0.72f else 1.0f
+    val engine = remember {
+        GestureStateMachine(TouchpadConfig(osPreset, sensitivity, naturalScroll, slopScale))
+    }
+    LaunchedEffect(osPreset, sensitivity, naturalScroll, slopScale) {
+        engine.config = TouchpadConfig(osPreset, sensitivity, naturalScroll, slopScale)
+    }
+
     var activePoints by remember { mutableStateOf<List<Offset>>(emptyList()) }
-    var isTapDragging by remember { mutableStateOf(false) }
+    var dragArmed by remember { mutableStateOf(false) }
+    var dragging by remember { mutableStateOf(false) }
     var leftPressed by remember { mutableStateOf(false) }
     var rightPressed by remember { mutableStateOf(false) }
-    var gestureHint by remember {
-        mutableStateOf(
-            if (compact) "1n: Di/Chạm • 2n: Phải/Cuộn/Zoom • 3n: Đa nhiệm/Chuyển app"
-            else "Touchpad Laptop • 2 ngón: Cuộn dọc/ngang & Zoom • 3 ngón: ↑Đa nhiệm ↓Home ↔Alt+Tab"
-        )
+    var gestureHint by remember(osPreset, compact) {
+        mutableStateOf("Kéo để di chuột · Chạm để nhấp · Cuộn bằng hai ngón")
+    }
+
+    // Run inertia only after release and follow the actual display refresh rate.
+    LaunchedEffect(engine, activePoints.isEmpty()) {
+        if (activePoints.isNotEmpty() || !engine.hasMomentum) return@LaunchedEffect
+        var previous = withFrameMillis { it }
+        while (engine.hasMomentum && activePoints.isEmpty()) {
+            val now = withFrameMillis { it }
+            if (activePoints.isEmpty()) engine.stepMomentum((now - previous).coerceIn(1L, 40L))?.let(onOutput)
+            previous = now
+        }
     }
 
     DisposableEffect(Unit) {
         onDispose {
-            if (isTapDragging || leftPressed) {
-                DeskController.touchpadButton(MotionEvent.BUTTON_PRIMARY, false)
-            }
-            if (rightPressed) {
-                DeskController.touchpadButton(MotionEvent.BUTTON_SECONDARY, false)
-            }
+            onPointerActiveChange(false)
+            engine.reset().forEach { onOutput(it) }
+            if (leftPressed) onOutput(GestureOutput.SetLeftButton(false))
+            if (rightPressed) DeskController.touchpadButton(MotionEvent.BUTTON_SECONDARY, false)
         }
     }
 
-    Column(
+    // Unified full-surface gesture box: dragging from anywhere moves seamlessly across the ENTIRE area
+    // without accidentally triggering clickpad buttons.
+    Box(
         modifier = modifier
             .clip(RoundedCornerShape(cornerRadius))
-            .background(Color(0xFF151B26))
+            .background(Panel)
             .border(
-                width = if (isTapDragging) 2.dp else 1.dp,
-                color = if (isTapDragging) Color(0xFF4DA3FF) else Color(0xFF2B3548),
-                shape = RoundedCornerShape(cornerRadius)
+                width = if (dragging) 2.dp else 1.dp,
+                color = if (dragging) Lavender else KeySurface,
+                shape = RoundedCornerShape(cornerRadius),
             )
+            .testTag("laptop_touchpad_surface"),
     ) {
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .weight(1f)
-                .pointerInput(sensitivity) {
-                    var lastSingleTapUpTime = 0L
-                    awaitPointerEventScope {
-                        while (true) {
-                            val first = awaitPointerEvent()
-                            val activeDown = first.changes.filter { it.pressed }
-                            if (activeDown.isEmpty()) continue
-
-                            val downTime = SystemClock.uptimeMillis()
-                            var maxFingers = activeDown.size
-                            var totalMove = 0f
-
-                            // 2-finger scroll, quick back/forward flick & pinch tracking
-                            var scrollAccumX = 0f
-                            var scrollAccumY = 0f
-                            var twoFingerStartTime = 0L
-                            var twoFingerNetX = 0f
-                            var twoFingerNetY = 0f
-                            var twoFingerNavFired = false
-                            var prevSpread = spreadOf(activeDown.map { it.position })
-                            var pinchAccum = 0f
-
-                            // 3-finger & 4-finger swipe tracking
-                            var multiDx = 0f
-                            var multiDy = 0f
-                            var multiSwipeFired = false
-
-                            var prevCenterX = activeDown.map { it.position.x }.average().toFloat()
-                            var prevCenterY = activeDown.map { it.position.y }.average().toFloat()
-                            var prevFingerCount = activeDown.size
-
-                            var tapDragActive = false
-                            val isPotentialTapDrag = (activeDown.size == 1 && (downTime - lastSingleTapUpTime) < 230L)
-                            activePoints = activeDown.map { it.position }
-
+        Column(modifier = Modifier.fillMaxSize()) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(1f)
+                    .pointerInput(engine) {
+                        awaitPointerEventScope {
                             while (true) {
-                                val ev = awaitPointerEvent()
+                                val ev = awaitPointerEvent(PointerEventPass.Initial)
                                 val pressed = ev.changes.filter { it.pressed }
+                                if (pressed.isNotEmpty()) dragArmed = false
                                 activePoints = pressed.map { it.position }
-                                if (pressed.size > maxFingers) maxFingers = pressed.size
-
-                                if (pressed.isEmpty()) {
-                                    val elapsed = SystemClock.uptimeMillis() - downTime
-                                    if (tapDragActive) {
-                                        DeskController.touchpadButton(MotionEvent.BUTTON_PRIMARY, false)
-                                        isTapDragging = false
-                                        gestureHint = "Đã thả kéo"
-                                        lastSingleTapUpTime = 0L
-                                    } else if (!multiSwipeFired && totalMove < 24f && elapsed < 280L) {
-                                        when {
-                                            maxFingers >= 4 -> {
-                                                DeskController.sendKeyEvent(KeyEvent.KEYCODE_BACK)
-                                                gestureHint = "4 ngón chạm • Back"
-                                                lastSingleTapUpTime = 0L
-                                            }
-                                            maxFingers == 3 -> {
-                                                DeskController.openAppDrawer()
-                                                gestureHint = "3 ngón chạm • App Drawer"
-                                                lastSingleTapUpTime = 0L
-                                            }
-                                            maxFingers == 2 -> {
-                                                DeskController.touchpadClick(MotionEvent.BUTTON_SECONDARY, false)
-                                                gestureHint = "2 ngón chạm • Chuột phải"
-                                                lastSingleTapUpTime = 0L
-                                            }
-                                            else -> {
-                                                val now = SystemClock.uptimeMillis()
-                                                if (isPotentialTapDrag) {
-                                                    DeskController.touchpadClick(MotionEvent.BUTTON_PRIMARY, true)
-                                                    gestureHint = "Chạm đúp • Double-click"
-                                                    lastSingleTapUpTime = 0L
-                                                } else {
-                                                    DeskController.touchpadClick(MotionEvent.BUTTON_PRIMARY, false)
-                                                    gestureHint = "Chạm • Chuột trái"
-                                                    lastSingleTapUpTime = now
-                                                }
-                                            }
-                                        }
-                                    }
-                                    break
+                                onPointerActiveChange(pressed.isNotEmpty())
+                                val touchPoints = pressed.map {
+                                    TouchPoint(it.id.value, it.position.x, it.position.y)
                                 }
-
-                                val pts = pressed.map { it.position }
-                                val cx = pts.map { it.x }.average().toFloat()
-                                val cy = pts.map { it.y }.average().toFloat()
-
-                                // Reset delta baseline when finger count changes to avoid pointer jumps
-                                if (pressed.size != prevFingerCount) {
-                                    prevCenterX = cx
-                                    prevCenterY = cy
-                                    prevSpread = spreadOf(pts)
-                                    prevFingerCount = pressed.size
-                                    if (pressed.size == 2 && twoFingerStartTime == 0L) {
-                                        twoFingerStartTime = SystemClock.uptimeMillis()
-                                    }
-                                    ev.changes.forEach { it.consume() }
-                                    continue
-                                }
-
-                                val dx = cx - prevCenterX
-                                val dy = cy - prevCenterY
-                                prevCenterX = cx
-                                prevCenterY = cy
-
-                                when {
-                                    // 1-FINGER: Move / Tap-and-Drag
-                                    pressed.size == 1 && maxFingers == 1 -> {
-                                        val dist = hypot(dx, dy)
-                                        totalMove += dist
-
-                                        if (isPotentialTapDrag && !tapDragActive && totalMove > 10f) {
-                                            tapDragActive = true
-                                            isTapDragging = true
-                                            gestureHint = "Đang kéo thả (Tap & Drag)..."
-                                            DeskController.touchpadButton(MotionEvent.BUTTON_PRIMARY, true)
+                                val time = ev.changes.first().uptimeMillis
+                                // A short swipe may have its only displacement in ACTION_UP.
+                                val up = ev.changes.singleOrNull()
+                                val outputs = if (up != null && up.previousPressed && !up.pressed &&
+                                    up.position != up.previousPosition) {
+                                    val end = TouchPoint(up.id.value, up.position.x, up.position.y)
+                                    engine.onPointerFrame(listOf(end), time) + engine.onPointerFrame(emptyList(), time)
+                                } else engine.onPointerFrame(touchPoints, time)
+                                outputs.forEach { out ->
+                                    when (out) {
+                                        is GestureOutput.Hint -> gestureHint = out.text
+                                        is GestureOutput.SetLeftButton -> {
+                                            dragging = out.down
+                                            onOutput(out)
                                         }
-
-                                        if (dx != 0f || dy != 0f) {
-                                            val accel = (1f + (dist / 28f).coerceAtMost(1.35f)) * sensitivity
-                                            DeskController.touchpadMove(dx * accel, dy * accel)
-                                        }
-                                    }
-
-                                    // 2-FINGER: Quick Horizontal Flick (Back/Forward), Vertical/Horizontal Scroll, Pinch Zoom
-                                    pressed.size == 2 && maxFingers == 2 -> {
-                                        if (twoFingerStartTime == 0L) twoFingerStartTime = SystemClock.uptimeMillis()
-                                        val spread = spreadOf(pts)
-                                        val dSpread = spread - prevSpread
-                                        prevSpread = spread
-                                        totalMove += hypot(dx, dy) + abs(dSpread) * 0.5f
-
-                                        if (twoFingerNavFired) {
-                                            ev.changes.forEach { it.consume() }
-                                            continue
-                                        }
-
-                                        twoFingerNetX += dx
-                                        twoFingerNetY += dy
-                                        val twoFingerElapsed = SystemClock.uptimeMillis() - twoFingerStartTime
-                                        val flickThreshold = if (compact) 70f else 100f
-
-                                        // Quick 2-finger horizontal flick -> Back (right) / Forward (left)
-                                        if (twoFingerElapsed < 280L &&
-                                            abs(twoFingerNetX) >= flickThreshold &&
-                                            abs(twoFingerNetX) > abs(twoFingerNetY) * 1.6f
-                                        ) {
-                                            twoFingerNavFired = true
-                                            multiSwipeFired = true
-                                            if (twoFingerNetX > 0f) {
-                                                DeskController.sendKeyEvent(KeyEvent.KEYCODE_BACK)
-                                                gestureHint = "2 ngón → • Trở về (Back)"
-                                            } else {
-                                                DeskController.sendKeyEvent(KeyEvent.KEYCODE_FORWARD)
-                                                gestureHint = "2 ngón ← • Tiến lên (Forward)"
-                                            }
-                                        } else if (abs(dSpread) > hypot(dx, dy) * 1.35f && abs(dSpread) > 3f) {
-                                            pinchAccum += dSpread
-                                            if (abs(pinchAccum) >= 55f) {
-                                                val ctrl = KeyEvent.META_CTRL_ON or KeyEvent.META_CTRL_LEFT_ON
-                                                if (pinchAccum > 0f) {
-                                                    DeskController.sendKeyEvent(KeyEvent.KEYCODE_EQUALS, ctrl)
-                                                    gestureHint = "2 ngón tách • Phóng to (Ctrl+)"
-                                                } else {
-                                                    DeskController.sendKeyEvent(KeyEvent.KEYCODE_MINUS, ctrl)
-                                                    gestureHint = "2 ngón chụm • Thu nhỏ (Ctrl-)"
-                                                }
-                                                pinchAccum = 0f
-                                                scrollAccumX = 0f
-                                                scrollAccumY = 0f
-                                            }
-                                        } else {
-                                            scrollAccumX += dx
-                                            scrollAccumY += dy
-                                            val stepPx = 18f
-                                            if (abs(scrollAccumY) >= stepPx && abs(scrollAccumY) >= abs(scrollAccumX)) {
-                                                val vStep = (-scrollAccumY / stepPx).coerceIn(-3.5f, 3.5f)
-                                                DeskController.touchpadScrollXY(0f, vStep)
-                                                gestureHint = if (scrollAccumY > 0) "2 ngón • Cuộn xuống" else "2 ngón • Cuộn lên"
-                                                scrollAccumY = 0f
-                                                scrollAccumX *= 0.3f
-                                            } else if (twoFingerElapsed >= 240L &&
-                                                abs(scrollAccumX) >= stepPx &&
-                                                abs(scrollAccumX) > abs(scrollAccumY)
-                                            ) {
-                                                val hStep = (-scrollAccumX / stepPx).coerceIn(-3.5f, 3.5f)
-                                                DeskController.touchpadScrollXY(hStep, 0f)
-                                                gestureHint = if (scrollAccumX > 0) "2 ngón • Cuộn ngang →" else "2 ngón • Cuộn ngang ←"
-                                                scrollAccumX = 0f
-                                                scrollAccumY *= 0.3f
-                                            }
-                                        }
-                                    }
-
-                                    // 3-FINGER: Up=Recents, Down=Home/Desktop, Left/Right=Alt+Tab
-                                    pressed.size == 3 && !multiSwipeFired -> {
-                                        multiDx += dx
-                                        multiDy += dy
-                                        totalMove += hypot(dx, dy)
-                                        val threshold = if (compact) 48f else 75f
-                                        when {
-                                            multiDy < -threshold && abs(multiDy) > abs(multiDx) -> {
-                                                multiSwipeFired = true
-                                                DeskController.openRecents()
-                                                gestureHint = "3 ngón ↑ • Đa nhiệm (Recents)"
-                                            }
-                                            multiDy > threshold && abs(multiDy) > abs(multiDx) -> {
-                                                multiSwipeFired = true
-                                                DeskController.sendKeyEvent(KeyEvent.KEYCODE_HOME)
-                                                gestureHint = "3 ngón ↓ • Về Desktop / Home"
-                                            }
-                                            multiDx > threshold && abs(multiDx) > abs(multiDy) -> {
-                                                multiSwipeFired = true
-                                                DeskController.sendKeyEvent(
-                                                    KeyEvent.KEYCODE_TAB,
-                                                    KeyEvent.META_ALT_ON or KeyEvent.META_ALT_LEFT_ON
-                                                )
-                                                gestureHint = "3 ngón → • Chuyển app (Alt+Tab)"
-                                            }
-                                            multiDx < -threshold && abs(multiDx) > abs(multiDy) -> {
-                                                multiSwipeFired = true
-                                                DeskController.sendKeyEvent(
-                                                    KeyEvent.KEYCODE_TAB,
-                                                    KeyEvent.META_ALT_ON or KeyEvent.META_ALT_LEFT_ON or
-                                                        KeyEvent.META_SHIFT_ON or KeyEvent.META_SHIFT_LEFT_ON
-                                                )
-                                                gestureHint = "3 ngón ← • App trước (Alt+Shift+Tab)"
-                                            }
-                                        }
-                                    }
-
-                                    // 4-FINGER: Left/Right = Back / Forward
-                                    pressed.size >= 4 && !multiSwipeFired -> {
-                                        multiDx += dx
-                                        multiDy += dy
-                                        totalMove += hypot(dx, dy)
-                                        val threshold = if (compact) 48f else 75f
-                                        when {
-                                            multiDx < -threshold && abs(multiDx) > abs(multiDy) -> {
-                                                multiSwipeFired = true
-                                                DeskController.sendKeyEvent(
-                                                    KeyEvent.KEYCODE_DPAD_LEFT,
-                                                    KeyEvent.META_ALT_ON or KeyEvent.META_ALT_LEFT_ON
-                                                )
-                                                gestureHint = "4 ngón ← • Quay lại (Alt+←)"
-                                            }
-                                            multiDx > threshold && abs(multiDx) > abs(multiDy) -> {
-                                                multiSwipeFired = true
-                                                DeskController.sendKeyEvent(
-                                                    KeyEvent.KEYCODE_DPAD_RIGHT,
-                                                    KeyEvent.META_ALT_ON or KeyEvent.META_ALT_LEFT_ON
-                                                )
-                                                gestureHint = "4 ngón → • Tiến tới (Alt+→)"
-                                            }
-                                        }
+                                        else -> onOutput(out)
                                     }
                                 }
                                 ev.changes.forEach { it.consume() }
                             }
                         }
+                    },
+            ) {
+                Canvas(Modifier.fillMaxSize()) {
+                    val step = 15.dp.toPx()
+                    var x = size.width / 2 % step
+                    while (x < size.width) {
+                        var y = size.height / 2 % step
+                        while (y < size.height) {
+                            drawCircle(Color(0x1EB7AFFF), .9.dp.toPx(), Offset(x, y))
+                            y += step
+                        }
+                        x += step
                     }
                 }
-        ) {
-            // Finger glow indicators
-            Canvas(Modifier.fillMaxSize()) {
-                activePoints.forEach { pt ->
-                    drawCircle(color = Color(0x304DA3FF), radius = if (compact) 30f else 44f, center = pt)
-                    drawCircle(color = Color(0x994DA3FF), radius = if (compact) 9f else 12f, center = pt)
+                Canvas(Modifier.fillMaxSize()) {
+                    activePoints.forEach { pt ->
+                        drawCircle(color = Color(0x30B7AFFF), radius = if (compact) 30f else 44f, center = pt)
+                        drawCircle(color = Color(0x99B7AFFF), radius = if (compact) 9f else 12f, center = pt)
+                    }
+                }
+
+                Text(
+                    text = if (dragArmed) "Rê để kéo · Nhấc tay để thả" else gestureHint,
+                    color = Muted,
+                    fontSize = if (compact) 10.sp else 11.sp,
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .padding(bottom = if (compact) 6.dp else 12.dp, start = 8.dp, end = 8.dp)
+                        .testTag("touchpad_gesture_hint"),
+                )
+            }
+
+            if (showClickpadButtons) {
+                Box(Modifier.fillMaxWidth().height(1.dp).background(KeySurface))
+
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(buttonHeight),
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxHeight()
+                            .background(if (leftPressed) Ink else KeySurface)
+                            .pointerInput(activePoints.isNotEmpty()) {
+                                awaitPointerEventScope {
+                                    while (true) {
+                                        awaitFirstDown(requireUnconsumed = true)
+                                        if (activePoints.isNotEmpty()) continue
+                                        leftPressed = true
+                                        onOutput(GestureOutput.SetLeftButton(true))
+                                        waitForUpOrCancellation()
+                                        onOutput(GestureOutput.SetLeftButton(false))
+                                        leftPressed = false
+                                    }
+                                }
+                            }
+                            .testTag("touchpad_left_button"),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            text = if (compact) "Trái" else "Chuột trái",
+                            color = if (leftPressed) Lavender else Muted,
+                            fontSize = if (compact) 11.sp else 13.sp,
+                            fontWeight = FontWeight.Medium,
+                        )
+                    }
+
+                    Box(Modifier.width(1.dp).fillMaxHeight().background(KeySurface))
+
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxHeight()
+                            .background(if (rightPressed) Ink else KeySurface)
+                            .pointerInput(activePoints.isNotEmpty()) {
+                                awaitPointerEventScope {
+                                    while (true) {
+                                        awaitFirstDown(requireUnconsumed = true)
+                                        if (activePoints.isNotEmpty()) continue
+                                        rightPressed = true
+                                        DeskController.touchpadButton(MotionEvent.BUTTON_SECONDARY, true)
+                                        waitForUpOrCancellation()
+                                        DeskController.touchpadButton(MotionEvent.BUTTON_SECONDARY, false)
+                                        rightPressed = false
+                                    }
+                                }
+                            }
+                            .testTag("touchpad_right_button"),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            text = if (compact) "Phải" else "Chuột phải",
+                            color = if (rightPressed) Lavender else Muted,
+                            fontSize = if (compact) 11.sp else 13.sp,
+                            fontWeight = FontWeight.Medium,
+                        )
+                    }
                 }
             }
-
-            // Live gesture HUD pill
-            Text(
-                text = gestureHint,
-                color = Color(0xFF7B8BA6),
-                fontSize = if (compact) 10.sp else 11.sp,
-                modifier = Modifier
-                    .align(Alignment.TopCenter)
-                    .padding(top = if (compact) 6.dp else 12.dp, start = 8.dp, end = 8.dp)
-            )
         }
-
-        // Divider above clickpad buttons
-        Box(Modifier.fillMaxWidth().height(1.dp).background(Color(0xFF263042)))
-
-        // Integrated Laptop Left / Right Clickpad Buttons
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(buttonHeight)
+        IconToggleButton(
+            checked = dragArmed || dragging,
+            enabled = activePoints.isEmpty(),
+            onCheckedChange = { enabled ->
+                engine.requestDrag(enabled)
+                dragArmed = enabled
+            },
+            modifier = Modifier.align(Alignment.TopStart).displayCutoutPadding().padding(4.dp)
+                .testTag("touchpad_drag"),
         ) {
-            Box(
-                modifier = Modifier
-                    .weight(1f)
-                    .fillMaxHeight()
-                    .background(if (leftPressed) Color(0xFF25344E) else Color(0xFF121721))
-                    .pointerInput(Unit) {
-                        awaitPointerEventScope {
-                            while (true) {
-                                awaitFirstDown(requireUnconsumed = false)
-                                leftPressed = true
-                                DeskController.touchpadButton(MotionEvent.BUTTON_PRIMARY, true)
-                                waitForUpOrCancellation()
-                                DeskController.touchpadButton(MotionEvent.BUTTON_PRIMARY, false)
-                                leftPressed = false
-                            }
-                        }
-                    },
-                contentAlignment = Alignment.Center
-            ) {
-                Text(
-                    text = if (compact) "Trái" else "Chuột trái",
-                    color = if (leftPressed) Color(0xFF4DA3FF) else Color(0xFF7B879D),
-                    fontSize = if (compact) 11.sp else 13.sp,
-                    fontWeight = FontWeight.Medium
-                )
-            }
-
-            Box(Modifier.width(1.dp).fillMaxHeight().background(Color(0xFF263042)))
-
-            Box(
-                modifier = Modifier
-                    .weight(1f)
-                    .fillMaxHeight()
-                    .background(if (rightPressed) Color(0xFF25344E) else Color(0xFF121721))
-                    .pointerInput(Unit) {
-                        awaitPointerEventScope {
-                            while (true) {
-                                awaitFirstDown(requireUnconsumed = false)
-                                rightPressed = true
-                                DeskController.touchpadButton(MotionEvent.BUTTON_SECONDARY, true)
-                                waitForUpOrCancellation()
-                                DeskController.touchpadButton(MotionEvent.BUTTON_SECONDARY, false)
-                                rightPressed = false
-                            }
-                        }
-                    },
-                contentAlignment = Alignment.Center
-            ) {
-                Text(
-                    text = if (compact) "Phải" else "Chuột phải",
-                    color = if (rightPressed) Color(0xFF4DA3FF) else Color(0xFF7B879D),
-                    fontSize = if (compact) 11.sp else 13.sp,
-                    fontWeight = FontWeight.Medium
-                )
-            }
+            val selected = dragArmed || dragging
+            Icon(
+                Icons.Outlined.OpenWith,
+                contentDescription = if (selected) "Hủy kéo thả" else "Kéo thả",
+                modifier = Modifier.size(34.dp)
+                    .background(if (selected) Lavender else Color(0xAA30354A), CircleShape).padding(7.dp),
+                tint = if (selected) Ink else Lavender,
+            )
         }
     }
 }
 
-private fun spreadOf(points: List<Offset>): Float {
-    if (points.size < 2) return 0f
-    return hypot(points[0].x - points[1].x, points[0].y - points[1].y)
+private fun dispatchDefaultGestureOutput(output: GestureOutput) {
+    if (output !is GestureOutput.MoveCursor && output !is GestureOutput.Scroll && output !is GestureOutput.Hint) {
+        Log.i("FlipDeXGesture", "Dispatching gesture: $output")
+    }
+    when (output) {
+        is GestureOutput.MoveCursor -> DeskController.touchpadMove(output.dx, output.dy)
+        is GestureOutput.LeftClick -> {
+            val activePanel = DeskController.shellState.value.activePanel
+            if (output.doubleClick && (activePanel == ShellPanel.MISSION_CONTROL || activePanel == ShellPanel.TASK_VIEW)) {
+                DeskController.confirmOverviewSelection()
+            } else {
+                // The first tap was already delivered. Android combines two single clicks.
+                DeskController.touchpadClick(MotionEvent.BUTTON_PRIMARY, false)
+            }
+        }
+        GestureOutput.RightClick -> DeskController.touchpadClick(MotionEvent.BUTTON_SECONDARY, false)
+        is GestureOutput.SetLeftButton -> DeskController.touchpadButton(MotionEvent.BUTTON_PRIMARY, output.down)
+        is GestureOutput.Scroll -> DeskController.touchpadScrollXY(output.dx, output.dy)
+        is GestureOutput.Zoom -> {
+            val key = if (output.zoomIn) KeyEvent.KEYCODE_EQUALS else KeyEvent.KEYCODE_MINUS
+            DeskController.sendKeyEvent(key, KeyEvent.META_CTRL_ON or KeyEvent.META_CTRL_LEFT_ON)
+        }
+        GestureOutput.BrowserBack ->
+            DeskController.sendKeyEvent(KeyEvent.KEYCODE_BACK)
+        GestureOutput.BrowserForward ->
+            DeskController.sendKeyEvent(KeyEvent.KEYCODE_DPAD_RIGHT, KeyEvent.META_ALT_ON or KeyEvent.META_ALT_LEFT_ON)
+        GestureOutput.OpenOverview -> DeskController.openOverview()
+        GestureOutput.ShowDesktop -> DeskController.toggleShowDesktop()
+        GestureOutput.OpenSearch -> DeskController.openSearchOrStart()
+        GestureOutput.OpenQuickSettings -> DeskController.togglePanel(ShellPanel.QUICK_SETTINGS)
+        is GestureOutput.SwitchApp -> DeskController.switchWindow(output.reverse)
+        is GestureOutput.SnapWindow -> DeskController.snapFocused(output.layout)
+        GestureOutput.MinimizeWindow -> DeskController.minimizeFocusedWindow()
+        is GestureOutput.Hint -> Unit
+    }
 }

@@ -1,0 +1,21 @@
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent" android:layout_height="match_parent"
+    android:orientation="vertical" android:gravity="center"
+    android:background="@drawable/cover_clock_background" android:paddingHorizontal="18dp">
+    <TextView android:layout_width="wrap_content" android:layout_height="wrap_content"
+        android:drawableStart="@drawable/ic_desk_desktop" android:drawablePadding="8dp"
+        android:gravity="center" android:text="@string/app_name" android:textSize="16sp"
+        android:textColor="#D0CBFF" android:textStyle="bold" />
+    <TextClock android:layout_width="match_parent" android:layout_height="wrap_content"
+        android:layout_marginTop="8dp" android:gravity="center" android:textColor="#FFFFFF"
+        android:textSize="76sp" android:fontFamily="sans-serif-medium"
+        android:format12Hour="h:mm" android:format24Hour="HH:mm" />
+    <TextClock android:layout_width="match_parent" android:layout_height="wrap_content"
+        android:gravity="center" android:textColor="#CBCDF0" android:textSize="15sp"
+        android:format12Hour="EEEE, d MMMM · a" android:format24Hour="EEEE, d MMMM" />
+    <TextView android:id="@+id/cover_unlock" android:layout_width="wrap_content"
+        android:layout_height="48dp" android:layout_marginTop="24dp"
+        android:paddingHorizontal="24dp" android:gravity="center"
+        android:background="@drawable/cover_widget_button" android:text="Mở khóa"
+        android:textColor="#FFFFFF" android:textSize="14sp" />
+</LinearLayout>

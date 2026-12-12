@@ -2,6 +2,7 @@ package dev.flipdex.desk;
 
 import android.view.Surface;
 import dev.flipdex.desk.IDeskCursor;
+import dev.flipdex.desk.IDeskTaskListener;
 
 interface IDesk {
     void destroy() = 16777114;
@@ -29,4 +30,19 @@ interface IDesk {
     String execShell(String command) = 16;
     void touchpadScrollXY(float dx, float dy) = 17;
     void launchOnDisplay(String pkg, String component, int targetDisplayId, boolean freeform) = 18;
+    boolean resizeTask(int taskId, int left, int top, int right, int bottom) = 19;
+    boolean minimizeTask(int taskId, int displayId) = 20;
+    boolean setTaskWindowingMode(int taskId, int windowingMode) = 21;
+    boolean moveFreeformTask(int taskId, int left, int top, int right, int bottom) = 22;
+    boolean refreshMice() = 23;
+    boolean updateDensity(int displayId, int dpi) = 24;
+    int createWithOptions(in Surface surface, int width, int height, int dpi, boolean nativeShell) = 25;
+    boolean launchDesktopHome(int displayId, String component) = 26;
+    void setTaskListener(IDeskTaskListener listener) = 27;
+    void configureKeyboard(boolean enabled, String preset) = 28;
+    boolean coverHomeVisible() = 29;
+    boolean setCoverPower(int displayId, boolean enabled) = 30;
+    boolean setMediaAudioOutput(int deviceType, String address) = 31;
+    String getPreferredMediaAudioOutput() = 32;
+    boolean routePlayInput(int displayId, int width, int height) = 33;
 }

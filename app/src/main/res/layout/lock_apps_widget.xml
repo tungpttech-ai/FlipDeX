@@ -1,0 +1,6 @@
+<ImageView xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/lock_apps" android:layout_width="match_parent"
+    android:layout_height="match_parent" android:padding="6dp"
+    android:scaleType="centerInside" android:src="@drawable/ic_lock_apps"
+    android:background="@android:color/transparent"
+    android:contentDescription="@string/lock_apps_description" />
