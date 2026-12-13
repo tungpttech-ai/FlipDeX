@@ -1,5 +1,7 @@
 package dev.flipdex.desk
 
+import dev.flipdex.reports.Failure
+import dev.flipdex.reports.Reports
 import android.annotation.SuppressLint
 import android.app.KeyguardManager
 import android.app.Service
@@ -168,6 +170,9 @@ internal class CoverOverlay(private val host: Service) {
             }
             wm.addView(view, params)
             window = wm to view
-        }.onFailure { Log.w("FlipDeX", "Cannot attach cover widget", it) }
+        }.onFailure {
+            Reports.capture(Failure.COVER_WIDGET, it)
+            Log.w("FlipDeX", "Cannot attach cover widget", it)
+        }
     }
 }

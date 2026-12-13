@@ -1,5 +1,7 @@
 package dev.flipdex.desk
 
+import dev.flipdex.reports.Failure
+import dev.flipdex.reports.Reports
 import android.app.Service
 import android.accessibilityservice.AccessibilityService
 import android.app.ActivityOptions
@@ -455,6 +457,7 @@ object DeskController {
             )
             "Đang bật FlipDeX trên ${monitor.name}"
         }.getOrElse {
+            Reports.capture(Failure.OVERLAY, it)
             Log.e(TAG, "Failed to attach overlay to monitor", it)
             "Lỗi hiển thị lên màn hình ngoài: ${it.message}"
         }
@@ -470,6 +473,7 @@ object DeskController {
         runCatching { Shizuku.bindUserService(userServiceArgs, connection) }
             .onFailure {
                 pending.clear()
+                Reports.capture(Failure.SHIZUKU_BIND, it)
                 Log.e(TAG, "Failed to bind DeskService", it)
                 _state.value = _state.value.copy(statusMessage = "Lỗi kết nối Shizuku UserService: ${it.message}")
             }
@@ -481,9 +485,11 @@ object DeskController {
         applyDesktopSession(prefs, dpi, on = true)
 
         val useNativeShell = prefs.nativeDesktopShell && prefs.osPreset != DesktopOsPreset.DEFAULT
-        val id = runCatching {
+        val creation = runCatching {
             helper?.createWithOptions(surface, w, h, dpi, useNativeShell)
-        }.getOrNull() ?: -1
+        }
+        val id = creation.getOrNull() ?: -1
+        if (id < 0) Reports.capture(Failure.VIRTUAL_DISPLAY, creation.exceptionOrNull())
         virtualDisplayId = id
         nativeShellRunning = id >= 0 && useNativeShell
         Log.i(TAG, "Virtual DeX display id=$id (${w}x$h @ ${dpi}dpi, nativeShell=$useNativeShell)")

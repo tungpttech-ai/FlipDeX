@@ -1,0 +1,19 @@
+[Unit]
+Description=FlipDeX error receiver
+After=network.target
+
+[Service]
+DynamicUser=yes
+StateDirectory=flipdex-reports
+WorkingDirectory=/opt/flipdex-reports
+Environment=REPORT_DB=/var/lib/flipdex-reports/reports.sqlite3
+ExecStart=/opt/flipdex-reports/.venv/bin/python receiver.py
+Restart=on-failure
+UMask=0077
+NoNewPrivileges=yes
+ProtectHome=yes
+ProtectSystem=strict
+PrivateTmp=yes
+
+[Install]
+WantedBy=multi-user.target
