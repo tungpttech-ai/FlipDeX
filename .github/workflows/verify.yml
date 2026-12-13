@@ -1,0 +1,90 @@
+name: Verify
+
+on:
+  pull_request:
+  push:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: verify-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  verify:
+    name: Verify Android and Server
+    runs-on: ubuntu-24.04
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+
+      - name: Verify Gradle wrapper and dependency sources
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          # 1. Verify Gradle wrapper JAR SHA-256
+          echo "3b8a25775a69158b5ad2b1d17a80a88dc7b40a352a73eb27d06c612a7ce68e98  gradle/wrapper/gradle-wrapper.jar" | sha256sum -c -
+
+          # 2. Verify Gradle wrapper properties use official HTTPS distribution with validation enabled
+          grep -Eq '^distributionUrl=https\\://services\.gradle\.org/distributions/gradle-[0-9.]+-(bin|all)\.zip$' gradle/wrapper/gradle-wrapper.properties
+          grep -Eq '^validateDistributionUrl=true$' gradle/wrapper/gradle-wrapper.properties
+
+          # 3. Verify Gradle dependency repositories are restricted to trusted sources
+          grep -Fq 'RepositoriesMode.FAIL_ON_PROJECT_REPOS' settings.gradle.kts
+          if grep -EIn 'http://|mavenLocal\(|jcenter\(|jitpack\.io|maven\s*\{|flatDir\s*\{' settings.gradle.kts build.gradle.kts app/build.gradle.kts; then
+            echo "Untrusted or disallowed Gradle repository declaration detected." >&2
+            exit 1
+          fi
+
+          # 4. Verify Python server requirements do not override index or use unverified URLs
+          if grep -EIn '(--index-url|--extra-index-url|--find-links|http://|https://|git\+)' server/requirements.txt; then
+            echo "Disallowed dependency source detected in server/requirements.txt." >&2
+            exit 1
+          fi
+
+      - name: Configure JDK 21 and verify preinstalled SDK 35 and Python 3.11+
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          # JDK 21 from preinstalled runner toolchain
+          test -n "${JAVA_HOME_21_X64:-}"
+          test -x "${JAVA_HOME_21_X64}/bin/java"
+          echo "JAVA_HOME=${JAVA_HOME_21_X64}" >> "$GITHUB_ENV"
+          echo "${JAVA_HOME_21_X64}/bin" >> "$GITHUB_PATH"
+          "${JAVA_HOME_21_X64}/bin/java" -version 2>&1 | grep -Eq 'version "21(\.|")'
+
+          # Preinstalled Android SDK 35
+          SDK_DIR="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}"
+          test -n "${SDK_DIR}"
+          test -d "${SDK_DIR}/platforms/android-35"
+          echo "ANDROID_HOME=${SDK_DIR}" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=${SDK_DIR}" >> "$GITHUB_ENV"
+
+          # Preinstalled Python 3.11+
+          python3 -c 'import sys; assert sys.version_info >= (3, 11), f"Python 3.11+ required, got {sys.version}"; print(sys.version)'
+
+      - name: Run Android unit tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          ./gradlew :app:testDebugUnitTest --no-daemon
+
+      - name: Assemble debug and unsigned release APKs
+        shell: bash
+        run: |
+          set -euo pipefail
+          ./gradlew :app:assembleDebug :app:assembleRelease --no-daemon
+          test -f app/build/outputs/apk/debug/app-debug.apk
+          test -f app/build/outputs/apk/release/app-release-unsigned.apk
+
+      - name: Run server unit tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 -m unittest discover -s server -t server -v
