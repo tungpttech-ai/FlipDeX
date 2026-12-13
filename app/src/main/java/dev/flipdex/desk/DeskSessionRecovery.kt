@@ -183,7 +183,12 @@ internal object RecoveryParser {
     }
 }
 
-class FileSessionRecoveryStore(private val dir: File) : SessionRecoveryStore {
+class FileSessionRecoveryStore internal constructor(
+    private val dir: File,
+    private val atomicMover: (File, File) -> Unit,
+) : SessionRecoveryStore {
+    constructor(dir: File) : this(dir, { src, dst -> defaultAtomicMove(src, dst) })
+
     private val journalFile = File(dir, JOURNAL_FILE_NAME)
     private val tempFile = File(dir, "$JOURNAL_FILE_NAME.tmp")
 
@@ -303,25 +308,21 @@ class FileSessionRecoveryStore(private val dir: File) : SessionRecoveryStore {
     }
 
     private fun moveAtomically(src: File, dst: File) {
-        try {
+        atomicMover(src, dst)
+    }
+
+    private companion object {
+        const val JOURNAL_FILE_NAME = "session_recovery_journal.json"
+        const val JOURNAL_VERSION = 1
+
+        fun defaultAtomicMove(src: File, dst: File) {
             Files.move(
                 src.toPath(),
                 dst.toPath(),
                 StandardCopyOption.ATOMIC_MOVE,
                 StandardCopyOption.REPLACE_EXISTING,
             )
-        } catch (_: UnsupportedOperationException) {
-            Files.move(
-                src.toPath(),
-                dst.toPath(),
-                StandardCopyOption.REPLACE_EXISTING,
-            )
         }
-    }
-
-    private companion object {
-        const val JOURNAL_FILE_NAME = "session_recovery_journal.json"
-        const val JOURNAL_VERSION = 1
     }
 }
 
@@ -368,6 +369,11 @@ internal class SessionRecoveryEngine(
                 }
                 val current = readResult.value
                 val existingEntry = workingForceKeys[key]
+
+                // If we previously applied this key and it was changed externally, preserve the external change.
+                if (existingEntry != null && current != existingEntry.applied) {
+                    continue
+                }
 
                 // If user already had this key set to 1 and we have no prior snapshot, leave untouched.
                 if (existingEntry == null && current == SettingValue.ONE) {
@@ -426,43 +432,71 @@ internal class SessionRecoveryEngine(
                 val existingEntry = workingInnerDpi
                 val alreadyMatches = (current.override ?: current.physical) == innerDpi
 
-                if (existingEntry != null || !alreadyMatches) {
-                    val original = existingEntry?.original
-                        ?: current.override?.let { DensityOriginal.Override(it) }
-                        ?: DensityOriginal.Default
-                    val entry = InnerDpiJournalEntry(original = original, appliedDpi = innerDpi)
-
-                    var savedOk = true
-                    if (existingEntry != entry) {
-                        workingInnerDpi = entry
-                        if (!store.save(SessionRecoveryJournal(workingForceKeys.toMap(), workingInnerDpi))) {
-                            workingInnerDpi = existingEntry
-                            lastFailure = mergeFailure(lastFailure, RecoveryFailureReason.JOURNAL_SAVE_FAILED)
-                            savedOk = false
-                        }
-                    }
-
-                    if (savedOk && current.override != innerDpi) {
-                        val writeExec = shell.exec(RecoveryCommands.setDefaultDisplayDensity(innerDpi))
-                        if (writeExec !is ShellExecResult.Output) {
-                            lastFailure = mergeFailure(lastFailure, failureFromExec(writeExec))
+                if (existingEntry != null) {
+                    if (current.override != existingEntry.appliedDpi) {
+                        // Density was externally modified since we applied it; preserve the external change.
+                    } else if (innerDpi != existingEntry.appliedDpi) {
+                        // Never replace prior appliedDpi until the original density is restored.
+                        val restoreOutcome = recoverInnerDpiEntry(existingEntry)
+                        if (restoreOutcome != RecoveryFailureReason.NONE) {
+                            lastFailure = mergeFailure(lastFailure, restoreOutcome)
                         } else {
-                            val verifyResult = readDensity()
-                            when (verifyResult) {
-                                is ParsedResult.Ok -> {
-                                    if (verifyResult.value.override != innerDpi) {
-                                        lastFailure = mergeFailure(lastFailure, RecoveryFailureReason.VERIFICATION_FAILED)
-                                        if (existingEntry == null && verifyResult.value == current) {
+                            val matchesOriginal = when (val orig = existingEntry.original) {
+                                DensityOriginal.Default -> current.physical == innerDpi
+                                is DensityOriginal.Override -> orig.dpi == innerDpi
+                            }
+                            if (matchesOriginal) {
+                                workingInnerDpi = null
+                                if (!store.save(SessionRecoveryJournal(workingForceKeys.toMap(), null))) {
+                                    workingInnerDpi = existingEntry
+                                    lastFailure = mergeFailure(lastFailure, RecoveryFailureReason.JOURNAL_SAVE_FAILED)
+                                }
+                            } else {
+                                val entry = InnerDpiJournalEntry(
+                                    original = existingEntry.original,
+                                    appliedDpi = innerDpi,
+                                )
+                                workingInnerDpi = entry
+                                if (!store.save(SessionRecoveryJournal(workingForceKeys.toMap(), workingInnerDpi))) {
+                                    workingInnerDpi = existingEntry
+                                    lastFailure = mergeFailure(lastFailure, RecoveryFailureReason.JOURNAL_SAVE_FAILED)
+                                } else {
+                                    val writeFailure = applyAndVerifyInnerDpi(
+                                        innerDpi = innerDpi,
+                                        isUnchanged = { verify ->
+                                            when (val orig = existingEntry.original) {
+                                                DensityOriginal.Default -> verify.override == null
+                                                is DensityOriginal.Override -> verify.override == orig.dpi
+                                            }
+                                        },
+                                        onNoOp = {
                                             workingInnerDpi = null
                                             store.save(SessionRecoveryJournal(workingForceKeys.toMap(), null))
-                                        }
-                                    }
-                                }
-                                is ParsedResult.Fail -> {
-                                    lastFailure = mergeFailure(lastFailure, verifyResult.reason)
+                                        },
+                                    )
+                                    lastFailure = mergeFailure(lastFailure, writeFailure)
                                 }
                             }
                         }
+                    }
+                } else if (!alreadyMatches) {
+                    val original = current.override?.let { DensityOriginal.Override(it) }
+                        ?: DensityOriginal.Default
+                    val entry = InnerDpiJournalEntry(original = original, appliedDpi = innerDpi)
+                    workingInnerDpi = entry
+                    if (!store.save(SessionRecoveryJournal(workingForceKeys.toMap(), workingInnerDpi))) {
+                        workingInnerDpi = null
+                        lastFailure = mergeFailure(lastFailure, RecoveryFailureReason.JOURNAL_SAVE_FAILED)
+                    } else {
+                        val writeFailure = applyAndVerifyInnerDpi(
+                            innerDpi = innerDpi,
+                            isUnchanged = { verify -> verify == current },
+                            onNoOp = {
+                                workingInnerDpi = null
+                                store.save(SessionRecoveryJournal(workingForceKeys.toMap(), null))
+                            },
+                        )
+                        lastFailure = mergeFailure(lastFailure, writeFailure)
                     }
                 }
             }
@@ -632,6 +666,30 @@ internal class SessionRecoveryEngine(
                     is DensityOriginal.Override -> verifyResult.value.override == orig.dpi
                 }
                 if (verified) RecoveryFailureReason.NONE else RecoveryFailureReason.VERIFICATION_FAILED
+            }
+            is ParsedResult.Fail -> verifyResult.reason
+        }
+    }
+
+    private fun applyAndVerifyInnerDpi(
+        innerDpi: Int,
+        isUnchanged: (DensityReading) -> Boolean,
+        onNoOp: () -> Unit,
+    ): RecoveryFailureReason {
+        val writeExec = shell.exec(RecoveryCommands.setDefaultDisplayDensity(innerDpi))
+        if (writeExec !is ShellExecResult.Output) {
+            return failureFromExec(writeExec)
+        }
+        return when (val verifyResult = readDensity()) {
+            is ParsedResult.Ok -> {
+                if (verifyResult.value.override != innerDpi) {
+                    if (isUnchanged(verifyResult.value)) {
+                        onNoOp()
+                    }
+                    RecoveryFailureReason.VERIFICATION_FAILED
+                } else {
+                    RecoveryFailureReason.NONE
+                }
             }
             is ParsedResult.Fail -> verifyResult.reason
         }

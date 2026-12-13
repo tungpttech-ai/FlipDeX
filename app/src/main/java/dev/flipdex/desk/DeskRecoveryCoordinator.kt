@@ -51,6 +51,8 @@ internal class DeskRecoveryCoordinator(
 
     @Volatile
     private var sessionActive: Boolean = false
+    @Volatile
+    private var hasUnrecoveredStaleJournal: Boolean = false
     private val inFlightCount = AtomicInteger(0)
 
     private var generation: Long = 0L
@@ -104,15 +106,50 @@ internal class DeskRecoveryCoordinator(
 
         executor.execute {
             try {
-                if (!wasActive) {
-                    if (store.load() is JournalLoadResult.Loaded) {
-                        publishState(
-                            _state.value.copy(
-                                status = RecoveryStatus.RECOVERING,
-                                canRetry = false,
+                if (!wasActive || hasUnrecoveredStaleJournal) {
+                    when (store.load()) {
+                        JournalLoadResult.Corrupt -> {
+                            hasUnrecoveredStaleJournal = true
+                            val corrupt = adjustForActiveSession(engine.inspectState())
+                            publishState(corrupt)
+                            if (onComplete != null) {
+                                mainScheduler.post { onComplete(corrupt) }
+                            }
+                            return@execute
+                        }
+                        is JournalLoadResult.Loaded -> {
+                            publishState(
+                                _state.value.copy(
+                                    status = RecoveryStatus.RECOVERING,
+                                    canRetry = false,
+                                )
                             )
-                        )
-                        engine.recoverAll()
+                            val recovered = engine.recoverAll()
+                            val postLoad = store.load()
+                            if (recovered.hasPendingRecovery ||
+                                recovered.failureReason != RecoveryFailureReason.NONE ||
+                                postLoad !is JournalLoadResult.Empty
+                            ) {
+                                hasUnrecoveredStaleJournal = true
+                                val aborted = adjustForActiveSession(
+                                    when {
+                                        postLoad is JournalLoadResult.Corrupt -> engine.inspectState()
+                                        recovered.hasPendingRecovery ||
+                                            recovered.failureReason != RecoveryFailureReason.NONE -> recovered
+                                        else -> engine.inspectState()
+                                    }
+                                )
+                                publishState(aborted)
+                                if (onComplete != null) {
+                                    mainScheduler.post { onComplete(aborted) }
+                                }
+                                return@execute
+                            }
+                            hasUnrecoveredStaleJournal = false
+                        }
+                        JournalLoadResult.Empty -> {
+                            hasUnrecoveredStaleJournal = false
+                        }
                     }
                 }
                 publishState(
