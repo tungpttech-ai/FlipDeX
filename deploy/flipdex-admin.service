@@ -1,0 +1,25 @@
+[Unit]
+Description=FlipDeX internal admin service (localhost only)
+After=network.target
+
+[Service]
+Type=simple
+WorkingDirectory=%h/.local/share/flipdex-admin
+EnvironmentFile=%h/.local/share/flipdex-admin/admin.env
+Environment=REPORT_DB=%h/.local/share/flipdex-reports/reports.sqlite3
+Environment=MANAGEMENT_DB=%h/.local/share/flipdex-admin/data/management.sqlite3
+Environment=BILLING_DB=%h/.local/share/flipdex-admin/data/billing.sqlite3
+ExecStart=%h/.local/share/flipdex-admin/venv/bin/python server/admin.py
+Restart=on-failure
+RestartSec=5
+TimeoutStopSec=15
+UMask=0077
+NoNewPrivileges=yes
+RestrictAddressFamilies=AF_INET AF_UNIX
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+SystemCallArchitectures=native
+
+[Install]
+WantedBy=default.target
