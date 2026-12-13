@@ -592,6 +592,7 @@ private fun FlipDeXScreen(
             }
             if (page == Page.Settings) {
                 // Behavior Settings
+                SupportTicketCard()
                 Card(
                     colors = CardDefaults.cardColors(containerColor = Panel),
                     shape = RoundedCornerShape(18.dp),
