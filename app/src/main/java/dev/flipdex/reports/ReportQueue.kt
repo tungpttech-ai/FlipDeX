@@ -14,14 +14,29 @@ internal class ReportQueue(
 ) {
     // An empty endpoint records an explicit off state separately from a first run.
     private val preference = File(dir, "endpoint-v2")
+    private val disclosure = File(dir, "disclosure-v3")
     @Volatile var enabled = false
         private set
+    @Volatile var disclosed = false
+        private set
+
+    val needsDisclosure get() = enabled && !disclosed
+    val canSend get() = enabled && disclosed
 
     init {
         val saved = preference.takeIf { it.isFile }?.readText()
+        val savedDisclosure = disclosure.takeIf { it.isFile }?.readText()
         when {
-            endpoint.isNotEmpty() && saved == endpoint -> enabled = true
-            freshInstall && !dir.exists() && endpoint.isNotEmpty() -> setEnabled(true)
+            endpoint.isNotEmpty() && saved == endpoint -> {
+                enabled = true
+                disclosed = savedDisclosure == endpoint
+            }
+            freshInstall && !dir.exists() && endpoint.isNotEmpty() -> {
+                dir.mkdirs()
+                preference.writeText(endpoint)
+                enabled = true
+                disclosed = false
+            }
             else -> setEnabled(false)
         }
     }
@@ -32,12 +47,20 @@ internal class ReportQueue(
         dir.mkdirs()
         if (next) {
             preference.writeText(endpoint)
+            disclosure.writeText(endpoint)
             enabled = true
+            disclosed = true
         } else {
             enabled = false
+            disclosed = false
             if (!preference.isFile || preference.length() != 0L) preference.writeText("")
             dir.listFiles().orEmpty().filter { it != preference }.forEach { check(it.deleteRecursively()) }
         }
+    }
+
+    @Synchronized
+    fun acknowledgeDisclosure(keepEnabled: Boolean) {
+        setEnabled(keepEnabled)
     }
 
     @Synchronized
@@ -46,7 +69,7 @@ internal class ReportQueue(
 
     @Synchronized
     fun save(kind: Failure, error: Throwable?, version: Int, sdk: Int, diagnostics: JSONObject? = null): File? {
-        if (!enabled) return null
+        if (!canSend) return null
         val id = UUID.randomUUID().toString()
         // Never serialize messages, file names, thread names or arbitrary Logcat output.
         val cause = generateSequence(error) { it.cause }.take(6).lastOrNull()
