@@ -398,7 +398,7 @@
 </head>
 <body>
   <div class="internal-banner" role="status">
-    <strong>Bản nội bộ (Internal Only):</strong> FlipDeX hiện không phát hành tệp APK công khai. Không có liên kết tải APK trên trang này.
+    <strong>Bản nội bộ 0.3.0 (Internal Only):</strong> FlipDeX hiện chưa có tệp APK đã ký phát hành công khai và chưa bật thanh toán thật. Không có liên kết tải APK trên trang này.
   </div>
 
   <header>
@@ -428,7 +428,7 @@
         <div>
           <div class="pill">
             <span class="dot" aria-hidden="true"></span>
-            Galaxy Z Flip 5 · Android 14–16 / One UI 6–8
+            Nội bộ 0.3.0 · Galaxy Z Flip 5 · Android 14–16 / One UI 6–8
           </div>
           <h1>Samsung DeX &amp; Trình khởi chạy 3 màn hình cho Z Flip 5</h1>
           <p class="lead">
@@ -588,38 +588,39 @@
         </ol>
 
         <div class="notice-box">
-          <strong>Lưu ý phân phối:</strong> Trang thông tin này chỉ phục vụ tài liệu nội bộ. Không có tệp APK nào được lưu trữ hay phân phối công khai tại đây.
+          <strong>Lưu ý phân phối:</strong> Trang thông tin này chỉ phục vụ tài liệu nội bộ trên máy cục bộ (<code>127.0.0.1:18789</code>). Không có APK đã ký công khai, không có thanh toán thật và không lưu trữ tệp cài đặt tại đây.
         </div>
       </div>
     </section>
 
     <section id="quyen-rieng-tu">
       <div class="container">
-        <h2>Quyền riêng tư &amp; Minh bạch dữ liệu</h2>
+        <h2>Quyền riêng tư &amp; Minh bạch chẩn đoán (0.3.0)</h2>
         <p class="section-sub">
-          FlipDeX ưu tiên chạy hoàn toàn ngoại tuyến. Mọi tính năng tùy chọn liên quan tới báo cáo lỗi đều có thể tắt ngay trong ứng dụng.
+          Ở bản nội bộ <strong>0.3.0</strong>, ngay cả khi bản build có cấu hình máy chủ báo cáo, ứng dụng <strong>không thu thập chẩn đoán mới, không lưu báo cáo và không gửi dữ liệu nào trước khi bạn xác nhận</strong> trong hộp thoại thông báo (khác với mặc định cũ ở <strong>0.2.2</strong> vốn bắt đầu gửi ngay khi cài mới).
         </p>
         <div class="grid-2">
           <article class="card">
-            <h3>Những gì được gửi (khi bật báo cáo lỗi)</h3>
+            <h3>Những gì được gửi (chỉ sau khi xác nhận &amp; bật)</h3>
             <ul>
-              <li>UUID ngẫu nhiên mới cho từng báo cáo và mốc thời gian Unix.</li>
-              <li><code>versionCode</code>, Android SDK, mẫu máy, nhóm lỗi, lớp ngoại lệ và tối đa 16 vị trí trong mã nguồn FlipDeX.</li>
-              <li>Khi nhấn <strong>Gửi chẩn đoán màn hình</strong>: cài đặt DeX/DPI/độ phân giải, trạng thái quyền dịch vụ và tối đa 32 sự kiện màn hình gần nhất trong 10 phút.</li>
+              <li>UUID ngẫu nhiên mới cho từng báo cáo, mốc thời gian Unix, <code>versionCode</code>, Android SDK và mẫu máy.</li>
+              <li>Loại lỗi (<code>CRASH</code>, <code>DISPLAY_CHECK</code>, <code>MANUAL</code> và các lỗi hiển thị/kết nối), lớp ngoại lệ và tối đa 16 vị trí hàm nội bộ <code>dev.flipdex.*</code>.</li>
+              <li>Ảnh chụp chẩn đoán đính kèm khi có lỗi, khi tự động lấy mẫu khoảng 5 giây sau khi bật DeX hoặc cắm/rút màn hình (kể cả không bị văng), và khi nhấn <strong>Gửi chẩn đoán màn hình</strong>: cấu hình FlipDeX (DeX, màn phụ, 3 màn hình, DPI, độ phân giải, bàn phím, bàn rê), trạng thái quyền/định tuyến, thông số tối đa 12 màn hình và tối đa 32 sự kiện màn hình trong tối đa 10 phút gần nhất.</li>
             </ul>
             <div class="tag-list">
-              <span class="tag">Lưu tối đa 30 ngày</span>
+              <span class="tag">Không thu thập trước khi xác nhận (0.3.0)</span>
+              <span class="tag">Tối đa 20 báo cáo ngoại tuyến trên máy</span>
+              <span class="tag">Máy chủ lưu tối đa 30 ngày / 10.000 bản</span>
               <span class="tag">Không lưu IP trong SQLite</span>
-              <span class="tag">Mặc định ngoại tuyến an toàn</span>
             </div>
           </article>
 
           <article class="card">
-            <h3>Những gì KHÔNG BAO GIỜ được thu thập</h3>
+            <h3>Không thu thập, quyền từ chối &amp; lưu trữ</h3>
             <ul>
-              <li>Không thu thập văn bản nhập, phím gõ, ảnh chụp màn hình hay tên ứng dụng được ghim.</li>
-              <li>Không thu thập nội dung chi tiết ngoại lệ nhạy cảm, Logcat hoặc mã định danh cố định của thiết bị.</li>
-              <li>Tắt tại <strong>Cài đặt → Tùy chọn → Tự động gửi báo cáo lỗi</strong> để xóa ngay hàng đợi cục bộ và ngừng gửi. Khi build không có URL máy chủ, ứng dụng ẩn hoàn toàn công tắc và không thu thập.</li>
+              <li><strong>Không bao giờ thu thập:</strong> nội dung màn hình, ảnh chụp màn hình, văn bản nhập, phím gõ, tên ứng dụng được ghim, nội dung chi tiết ngoại lệ, Logcat tùy ý hoặc mã định danh cố định của thiết bị/người dùng.</li>
+              <li><strong>Từ chối / Tắt bất cứ lúc nào:</strong> chọn <strong>Tắt báo cáo</strong> trong hộp thoại <em>Thông báo gửi báo cáo chẩn đoán</em> hoặc tắt tại <strong>Cài đặt → Tùy chọn → Tự động gửi báo cáo lỗi</strong> để xóa ngay bộ đệm chẩn đoán, hủy tác vụ gửi và xóa toàn bộ báo cáo chưa gửi trên máy. Nếu build không có URL máy chủ, ứng dụng ẩn hoàn toàn công tắc và không thu thập.</li>
+              <li><strong>Thời hạn lưu trữ:</strong> trên máy giữ tối đa <strong>20</strong> báo cáo ngoại tuyến trong thư mục không sao lưu, tự xóa ngay sau khi gửi xong. Trên máy chủ, SQLite tự xóa bản ghi quá <strong>30 ngày</strong> và chỉ giữ tối đa <strong>10.000</strong> bản gần nhất; các báo cáo đã gửi trước khi tắt vẫn tuân theo thời hạn lưu của máy chủ.</li>
             </ul>
           </article>
         </div>
@@ -630,12 +631,12 @@
       <div class="container">
         <h2>Hỗ trợ &amp; Khắc phục sự cố</h2>
         <p class="section-sub">
-          Hướng dẫn nhanh cho các tình huống thường gặp khi thử nghiệm nội bộ trên Galaxy Z Flip 5.
+          Hướng dẫn kỹ thuật tự phục vụ khi thử nghiệm nội bộ trên Galaxy Z Flip 5. Không có cổng liên hệ hay kênh hỗ trợ công khai trên trang này.
         </p>
         <div class="grid-2">
           <article class="card">
             <h3>Chẩn đoán màn hình đen</h3>
-            <p>Khi sự cố đang xảy ra, giữ nguyên cáp HDMI và trạng thái gập máy, sau đó nhấn <strong>Gửi chẩn đoán màn hình</strong> và ghi lại mã 8 ký tự gửi cho nhóm kỹ thuật nội bộ để đối chiếu bằng <code>server/lookup.py</code>.</p>
+            <p>Đảm bảo bạn đã xác nhận hộp thoại thông báo và bật <strong>Tự động gửi báo cáo lỗi</strong> trước khi thử. Khi sự cố đang xảy ra, giữ nguyên cáp HDMI và trạng thái gập máy, sau đó nhấn <strong>Gửi chẩn đoán màn hình</strong> và ghi lại mã 8 ký tự (xác nhận báo cáo đã vào hàng đợi cục bộ) để đối chiếu cục bộ bằng <code>server/lookup.py</code>.</p>
           </article>
 
           <article class="card">
@@ -649,7 +650,7 @@
 
   <footer>
     <div class="container footer-row">
-      <div>FlipDeX · Dự án nội bộ (Không có APK công khai) · Lấy cảm hứng từ lõi <code>desk</code> của OpenCover.</div>
+      <div>FlipDeX 0.3.0 · Dự án nội bộ (Không có APK đã ký công khai · Không có thanh toán thật) · Lấy cảm hứng từ lõi <code>desk</code> của OpenCover.</div>
       <div>Tài liệu tĩnh thuần HTML/CSS · Không tài nguyên bên thứ ba.</div>
     </div>
   </footer>
