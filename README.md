@@ -57,18 +57,42 @@ Bật Shizuku, cấp quyền cho FlipDeX và cho phép hiển thị trên ứng 
 - Chạm biểu tượng màn hình để thu gọn hoặc mở rộng. Kéo biểu tượng lên xuống để di chuyển thanh.
 - Có thể dùng thanh khi chưa cắm HDMI. Touchpad cần phiên DeX đang chạy để điều khiển con trỏ. Bật **Tự mở launcher toàn màn hình** nếu muốn tự mở danh sách ứng dụng khi về trang chủ.
 
-## Báo cáo lỗi tự động
+## Báo cáo lỗi tự động và chẩn đoán (0.3.0)
 
-Xem [hướng dẫn triển khai máy chủ và cấu hình APK](server/README.md). Từ 0.2.2, bản cài mới có máy chủ đã cấu hình mặc định gửi lỗi, cấu hình FlipDeX và thông tin kết nối màn hình. Tắt ở **Cài đặt → Tùy chọn → Tự động gửi báo cáo lỗi** để xóa hàng đợi và ngừng gửi. Khi nâng cấp, ứng dụng giữ trạng thái cũ.
+Xem chi tiết triển khai và vận hành tại [server/README.md](server/README.md).
+
+- **Khác biệt giữa 0.2.2 (mặc định cũ) và 0.3.0 (nội bộ hiện tại):**
+  - Ở **0.2.2**, bản cài mới có cấu hình `FLIPDEX_REPORT_URL` mặc định bật sẵn và bắt đầu thu thập/gửi báo cáo ngay mà chưa qua hộp thoại xác nhận.
+  - Từ **0.3.0** (`versionCode = 5`), ngay cả khi bản build có cấu hình `FLIPDEX_REPORT_URL` (cài mới hoặc nâng cấp từ 0.2.2 đang bật), ứng dụng **không thu thập chẩn đoán mới, không lưu báo cáo và không gửi dữ liệu nào trước khi người dùng xác nhận** trong hộp thoại **Thông báo gửi báo cáo chẩn đoán** (**Tiếp tục bật** hoặc **Tắt báo cáo**).
+- **Dữ liệu thực tế gửi đi (chỉ sau khi đã bật và xác nhận):** UUID ngẫu nhiên mới cho từng báo cáo, mốc thời gian Unix, `versionCode`, Android SDK, loại lỗi (`CRASH`, `OVERLAY`, `SHIZUKU_BIND`, `VIRTUAL_DISPLAY`, `COVER_WIDGET`, `DISPLAY_CHECK`, `MANUAL`, `DESKTOP_HOME`, `HELPER_LOST`), lớp ngoại lệ và tối đa 16 vị trí trong mã `dev.flipdex.*`; kèm ảnh chụp chẩn đoán gồm mẫu máy, cấu hình FlipDeX, trạng thái quyền/định tuyến, tối đa 12 màn hình và tối đa 32 sự kiện màn hình trong 10 phút gần nhất (kể cả khi tự động lấy mẫu khoảng 5 giây sau khi bật DeX hoặc cắm/rút màn hình mà không bị văng, và khi nhấn **Gửi chẩn đoán màn hình**). Không gửi nội dung màn hình, ảnh chụp màn hình, phím gõ, ứng dụng ghim, nội dung ngoại lệ, Logcat tùy ý hay mã định danh thiết bị cố định.
+- **Tắt / từ chối (Opt-out):** Chọn **Tắt báo cáo** trong hộp thoại thông báo hoặc tắt **Cài đặt → Tùy chọn → Tự động gửi báo cáo lỗi** bất cứ lúc nào để xóa ngay bộ đệm chẩn đoán trong bộ nhớ, hủy tác vụ gửi và xóa toàn bộ báo cáo chưa gửi trên máy. Nếu build không có `FLIPDEX_REPORT_URL`, ứng dụng ẩn công tắc và không thu thập. Đổi URL máy chủ sẽ xóa hàng đợi và yêu cầu bật/xác nhận lại.
+- **Thời hạn lưu trữ (Retention):**
+  - **Trên thiết bị:** lưu ngoại tuyến tối đa **20** báo cáo trong thư mục không sao lưu (`noBackupFilesDir/reports`), tự xóa khỏi máy ngay sau khi gửi thành công (hoặc ngay lập tức khi tắt).
+  - **Trên máy chủ:** SQLite tự dọn các bản ghi quá **30 ngày** và chỉ giữ tối đa **10.000** bản ghi gần nhất (không lưu địa chỉ IP trong SQLite). Các báo cáo đã gửi trước khi tắt vẫn tuân theo thời hạn lưu của máy chủ.
 
 ## Yêu cầu & Cài đặt
+
+> **Lưu ý phát hành nội bộ (0.3.0):** Hiện **chưa có APK đã ký phát hành công khai** và **chưa có thanh toán thật (live billing)**. Bản thử nghiệm nội bộ được biên dịch trực tiếp từ mã nguồn.
+
 1. Cài đặt và khởi chạy [Shizuku](https://github.com/RikkaApps/Shizuku) trên thiết bị.
-2. Cài đặt APK **FlipDeX** (hoặc build cục bộ bằng `./gradlew :app:assembleDebug`).
+2. Biên dịch cục bộ từ mã nguồn bằng `./gradlew :app:assembleDebug` và cài đặt APK thử nghiệm lên thiết bị.
 3. Mở **FlipDeX** và làm theo hướng dẫn từng bước trong thẻ **Trạng thái hệ thống**:
    - **Bước 1 — Shizuku:** Khởi chạy Shizuku và chạm **Cấp quyền Shizuku** cho FlipDeX.
    - **Bước 2 — Quyền hiển thị:** Chỉ cần bật **một trong hai**: **Hiển thị trên ứng dụng khác** *(khuyên dùng)* **hoặc** **Trợ năng FlipDeX**. Không cần bật cả hai.
    - **Bước 3 — Màn hình ngoài:** Cắm cáp **HDMI / USB-C** tới màn hình ngoài và chạm **Quét lại** nếu chưa tự nhận.
 4. Nếu phiên trước bị gián đoạn và còn thiết lập hệ thống chưa hoàn tác, thẻ **Trạng thái hệ thống** sẽ hiển thị trạng thái lỗi và nút **Thử khôi phục lại** khi DeX đang tắt.
+
+## Tài liệu phát triển & vận hành nội bộ
+
+Hệ thống nội bộ hiện tại (`0.3.0`) tách biệt rõ điểm nhận báo cáo công khai với các dịch vụ chỉ chạy cục bộ trên `127.0.0.1`:
+
+- **Điểm nhận báo cáo lỗi công khai (không đổi):** `POST /v1/reports` (lắng nghe nội bộ `127.0.0.1:18787`, không có API đọc công khai) — xem [server/README.md](server/README.md).
+- **Bảng điều khiển vận hành chỉ đọc (read-only):** lắng nghe cục bộ tại `127.0.0.1:18788` (`flipdex-admin.service`), không thực hiện ghi qua web — xem [server/ADMIN.md](server/ADMIN.md) và [deploy/README.md](deploy/README.md).
+- **Thao tác ghi qua CLI bởi vận hành viên hệ điều hành tin cậy:** mọi thay đổi dữ liệu quản lý, nhập yêu cầu hỗ trợ, bảo trì/dọn CSDL, mô phỏng thanh toán và ký manifest đều chạy cục bộ qua CLI trên máy chủ bởi người vận hành hệ điều hành đáng tin cậy — xem [server/MANAGEMENT.md](server/MANAGEMENT.md) và [server/SUPPORT.md](server/SUPPORT.md).
+- **Trang thông tin tĩnh nội bộ:** `website/` được phục vụ cục bộ tại `127.0.0.1:18789` (`flipdex-site.service`), không chứa APK, không nạp bí mật hay CSDL — xem [deploy/README.md](deploy/README.md).
+- **Thanh toán sandbox & phát hành nội bộ:** chưa có thanh toán thật (live billing) và chưa có APK đã ký công khai — xem [server/BILLING.md](server/BILLING.md) và [server/RELEASES.md](server/RELEASES.md).
+- **Bảo mật cấu hình:** không lưu mật khẩu, khóa ký hay tệp `.env` thật trong kho mã nguồn; bí mật cục bộ đặt ngoài Git với quyền `0600` (ví dụ `~/.local/share/flipdex-admin/admin.env`).
+- **Tài liệu lịch sử (Historical):** các tài liệu lập kế hoạch trước đây chỉ mang tính tham khảo lịch sử và đã được thay thế bởi trạng thái triển khai `0.3.0` cùng bộ tài liệu vận hành liên kết ở trên.
 
 ## Ghi nhận
 Lấy cảm hứng từ lõi hiển thị `desk` trên Z Flip 5 của dự án mã nguồn mở [OpenCover](https://github.com/Shmubbier/OpenCover).
