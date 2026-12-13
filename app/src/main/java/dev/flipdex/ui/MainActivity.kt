@@ -52,6 +52,7 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.LifecycleOwner
 import dev.flipdex.BuildConfig
 import dev.flipdex.reports.Reports
 import dev.flipdex.R
@@ -61,6 +62,7 @@ import dev.flipdex.desk.DeskPrefs
 import dev.flipdex.desk.CoverMode
 import dev.flipdex.desk.DesktopDensity
 import dev.flipdex.desk.DeskState
+import dev.flipdex.desk.RecoveryFailureReason
 import dev.flipdex.desk.ResolutionPreset
 import dev.flipdex.desktop.core.DesktopOsPreset
 import dev.flipdex.desktop.core.ShellPanel
@@ -167,7 +169,29 @@ private fun FlipDeXScreen(
 
     var page by rememberSaveable { mutableStateOf(Page.Home) }
     BackHandler(page != Page.Home) { page = Page.Home }
-    val ready = state.shizukuAllowed && (state.accessibilityReady || state.overlayAllowed) && state.monitorId >= 0
+    val ready = isReadinessSatisfied(state)
+    val showReadinessAtTop = (!ready && !state.running) || (!state.running && resolveRecoveryGuidance(state)?.isError == true)
+    val onOpenOverlay = {
+        ctx.startActivity(
+            Intent(
+                Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                android.net.Uri.parse("package:${ctx.packageName}")
+            )
+        )
+    }
+    val onRetryRecovery = {
+        val started = DeskController.retrySessionRecovery(ctx) { updated ->
+            DeskController.refreshState(ctx)
+            if (!updated.hasPendingRecovery && updated.failureReason == RecoveryFailureReason.NONE) {
+                feedback = "Đã khôi phục thiết lập hệ thống"
+            }
+        }
+        if (started) {
+            feedback = "Đang thử khôi phục thiết lập hệ thống…"
+        } else {
+            DeskController.refreshState(ctx)
+        }
+    }
     LaunchedEffect(feedback, state.running) {
         delay(3500)
         feedback = null
@@ -233,8 +257,16 @@ private fun FlipDeXScreen(
                     }
                     Text(feedback ?: state.statusMessage, color = Muted, fontSize = 12.sp, lineHeight = 17.sp)
                 }
-                if (!ready && !state.running) {
-                    ReadinessCard(state, onRequestShizuku, onOpenAccessibility, onRefresh)
+                if (showReadinessAtTop) {
+                    ReadinessCard(
+                        state = state,
+                        onRequestShizuku = onRequestShizuku,
+                        onOpenOverlay = onOpenOverlay,
+                        onOpenAccessibility = onOpenAccessibility,
+                        onRefresh = onRefresh,
+                        onRetryRecovery = onRetryRecovery,
+                        lifecycleOwner = ctx as? LifecycleOwner,
+                    )
                 }
                 Button(onClick = onOpenTouchpadDeck, enabled = state.running,
                     shape = RoundedCornerShape(20.dp), modifier = Modifier.fillMaxWidth().height(56.dp)) {
@@ -347,8 +379,16 @@ private fun FlipDeXScreen(
                     WorkspaceRow(Icons.Outlined.Palette, "Giao diện", "Desktop và cử chỉ") { page = Page.Style }
                 }
             }
-            if (page == Page.Settings || (page == Page.Home && (ready || state.running))) {
-                ReadinessCard(state, onRequestShizuku, onOpenAccessibility, onRefresh)
+            if (page == Page.Settings || (page == Page.Home && !showReadinessAtTop)) {
+                ReadinessCard(
+                    state = state,
+                    onRequestShizuku = onRequestShizuku,
+                    onOpenOverlay = onOpenOverlay,
+                    onOpenAccessibility = onOpenAccessibility,
+                    onRefresh = onRefresh,
+                    onRetryRecovery = onRetryRecovery,
+                    lifecycleOwner = ctx as? LifecycleOwner,
+                )
             }
             if (page == Page.Style) {
                 // Desktop OS Mode Card (Mặc định / Windows 11 / macOS) — strictly in Settings
@@ -718,51 +758,6 @@ private fun StatusPill(active: Boolean, label: String) {
 }
 
 @Composable
-private fun CheckRow(
-    title: String,
-    subtitle: String,
-    ok: Boolean,
-    actionLabel: String?,
-    onAction: () -> Unit,
-) {
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.SpaceBetween
-    ) {
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            modifier = Modifier.weight(1f)
-        ) {
-            Box(
-                Modifier
-                    .size(10.dp)
-                    .clip(CircleShape)
-                    .background(if (ok) Color(0xFF22C55E) else Color(0xFFF59E0B))
-            )
-            Spacer(Modifier.width(10.dp))
-            Column {
-                Text(title, color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.Medium)
-                Text(subtitle, color = Muted, fontSize = 12.sp)
-            }
-        }
-        if (actionLabel != null) {
-            Spacer(Modifier.width(8.dp))
-            Text(
-                text = actionLabel,
-                color = Lavender,
-                fontSize = 13.sp,
-                fontWeight = FontWeight.SemiBold,
-                modifier = Modifier
-                    .clip(RoundedCornerShape(8.dp))
-                    .clickable { onAction() }
-                    .padding(horizontal = 8.dp, vertical = 6.dp)
-            )
-        }
-    }
-}
-
-@Composable
 private fun CoverPowerRow(state: DeskState, onChange: (Boolean) -> Unit) {
     ToggleRow(
         title = "Màn hình Cover",
@@ -837,67 +832,5 @@ private fun ToggleRow(
             Text(subtitle, color = Muted, fontSize = 12.sp)
         }
         Switch(checked = checked, enabled = enabled, onCheckedChange = onCheckedChange)
-    }
-}
-
-@Composable
-private fun ReadinessCard(
-    state: DeskState,
-    onRequestShizuku: () -> Unit,
-    onOpenAccessibility: () -> Unit,
-    onRefresh: () -> Unit,
-) {
-    val ctx = LocalContext.current
-    Card(
-        colors = CardDefaults.cardColors(containerColor = Panel),
-        shape = RoundedCornerShape(18.dp),
-        modifier = Modifier.fillMaxWidth()
-    ) {
-        Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            Text("Trạng thái hệ thống", fontWeight = FontWeight.SemiBold, fontSize = 16.sp, color = Color.White)
-
-            CheckRow(
-                title = "Shizuku",
-                subtitle = when {
-                    state.shizukuAllowed -> "Đã kết nối & được cấp quyền"
-                    state.shizukuRunning -> "Đang chạy — cần cấp quyền cho FlipDeX"
-                    else -> "Chưa chạy — khởi động qua ADB / Wireless Debugging"
-                },
-                ok = state.shizukuAllowed,
-                actionLabel = if (state.shizukuRunning && !state.shizukuAllowed) "Cấp quyền" else null,
-                onAction = onRequestShizuku
-            )
-
-            CheckRow(
-                title = "Hiển thị trên ứng dụng khác",
-                subtitle = if (state.overlayAllowed) "Cho phép dùng DeX không cần Trợ năng" else "Bật để dùng chuột trong Chrome",
-                ok = state.overlayAllowed,
-                actionLabel = if (!state.overlayAllowed) "Cấp quyền" else null,
-                onAction = {
-                    ctx.startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
-                        android.net.Uri.parse("package:${ctx.packageName}")))
-                }
-            )
-            CheckRow(
-                title = "Trợ năng FlipDeX",
-                subtitle = if (state.accessibilityReady) "Để rê chuột trong Chrome, cấp quyền hiển thị rồi tắt Trợ năng FlipDeX."
-                    else "Đang tắt · Dùng chế độ tương thích Chrome",
-                ok = state.accessibilityReady || state.overlayAllowed,
-                actionLabel = "Cài đặt",
-                onAction = onOpenAccessibility
-            )
-
-            CheckRow(
-                title = "Màn hình ngoài (HDMI / USB-C)",
-                subtitle = if (state.monitorId >= 0) {
-                    "${state.monitorName ?: "External"} • ${state.monitorWidth}×${state.monitorHeight} (Display #${state.monitorId})"
-                } else {
-                    "Chưa phát hiện màn hình ngoài"
-                },
-                ok = state.monitorId >= 0,
-                actionLabel = "Quét lại",
-                onAction = onRefresh
-            )
-        }
     }
 }
