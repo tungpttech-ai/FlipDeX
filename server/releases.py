@@ -11,14 +11,14 @@ from __future__ import annotations
 import argparse
 import base64
 from dataclasses import asdict, dataclass
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 import hashlib
 import json
 import os
 from pathlib import Path
 import re
 import sys
-from typing import Any, Mapping, Sequence
+from typing import Any, Callable, Mapping, Sequence
 
 from cryptography.exceptions import InvalidSignature
 from cryptography.hazmat.primitives import serialization
@@ -32,6 +32,7 @@ SIGNATURE_ALGORITHM = "ed25519"
 DEFAULT_APP_ID = "dev.flipdex"
 DEFAULT_CHANNEL = "internal"
 DEFAULT_MIN_SDK = 34
+DEFAULT_EXPIRY_DAYS = 30
 
 ALLOWED_CHANNELS: frozenset[str] = frozenset({"internal", "alpha", "beta", "stable"})
 
@@ -71,6 +72,10 @@ class ArtifactMismatchError(ReleaseError):
     """Raised when a local artifact file does not match manifest hash or size."""
 
 
+class ManifestExpiredError(ReleaseError):
+    """Raised when a manifest's expires_at timestamp has passed."""
+
+
 @dataclass(frozen=True)
 class RolloutDecision:
     eligible: bool
@@ -87,16 +92,35 @@ def _utc_now_iso() -> str:
     return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
-def _validate_iso_utc(value: Any) -> str:
+def _parse_iso_utc(value: Any, *, field_name: str = "released_at") -> datetime:
     if not isinstance(value, str) or not value.strip():
-        raise ManifestValidationError("released_at must be a non-empty ISO-8601 UTC string")
+        raise ManifestValidationError(f"{field_name} must be a non-empty ISO-8601 UTC string")
     try:
         parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
     except ValueError as exc:
-        raise ManifestValidationError(f"invalid released_at timestamp: {value!r}") from exc
+        raise ManifestValidationError(f"invalid {field_name} timestamp: {value!r}") from exc
     if parsed.tzinfo is None:
-        raise ManifestValidationError("released_at must include timezone information")
+        raise ManifestValidationError(f"{field_name} must include timezone information")
+    return parsed.astimezone(timezone.utc)
+
+
+def _validate_iso_utc(value: Any, *, field_name: str = "released_at") -> str:
+    _parse_iso_utc(value, field_name=field_name)
     return value
+
+
+def _resolve_now(now: datetime | str | Callable[[], datetime] | None) -> datetime:
+    if now is None:
+        return datetime.now(timezone.utc)
+    if callable(now):
+        now = now()
+    if isinstance(now, str):
+        return _parse_iso_utc(now, field_name="now")
+    if isinstance(now, datetime):
+        if now.tzinfo is None:
+            raise ValueError("now must include timezone information")
+        return now.astimezone(timezone.utc)
+    raise TypeError("now must be a timezone-aware datetime, ISO-8601 string, callable, or None")
 
 
 def canonical_json_bytes(data: Mapping[str, Any]) -> bytes:
@@ -241,6 +265,10 @@ def validate_payload(payload: Any) -> dict[str, Any]:
     if not _is_strict_int(version_code) or version_code < 1:
         raise ManifestValidationError("version_code must be an integer >= 1")
 
+    revision = payload.get("revision")
+    if not _is_strict_int(revision) or revision < 1:
+        raise ManifestValidationError("revision must be an integer >= 1")
+
     version_name = payload.get("version_name")
     if not isinstance(version_name, str) or not version_name.strip():
         raise ManifestValidationError("version_name must be a non-empty string")
@@ -249,7 +277,12 @@ def validate_payload(payload: Any) -> dict[str, Any]:
     if not _is_strict_int(min_sdk) or min_sdk < 1:
         raise ManifestValidationError("min_sdk must be an integer >= 1")
 
-    released_at = _validate_iso_utc(payload.get("released_at"))
+    released_at = _validate_iso_utc(payload.get("released_at"), field_name="released_at")
+    released_dt = _parse_iso_utc(released_at, field_name="released_at")
+    expires_at = _validate_iso_utc(payload.get("expires_at"), field_name="expires_at")
+    expires_dt = _parse_iso_utc(expires_at, field_name="expires_at")
+    if expires_dt <= released_dt:
+        raise ManifestValidationError("expires_at must be after released_at")
 
     artifact = payload.get("artifact")
     if not isinstance(artifact, Mapping):
@@ -291,9 +324,11 @@ def validate_payload(payload: Any) -> dict[str, Any]:
         "app_id": app_id,
         "channel": channel,
         "version_code": version_code,
+        "revision": revision,
         "version_name": version_name,
         "min_sdk": min_sdk,
         "released_at": released_at,
+        "expires_at": expires_at,
         "artifact": {
             "filename": filename,
             "sha256": sha256_hex,
@@ -314,10 +349,12 @@ def build_payload(
     version_code: int,
     version_name: str,
     artifact: Mapping[str, Any],
+    revision: int | None = None,
     app_id: str = DEFAULT_APP_ID,
     channel: str = DEFAULT_CHANNEL,
     min_sdk: int = DEFAULT_MIN_SDK,
     released_at: str | None = None,
+    expires_at: str | None = None,
     rollout_percentage: int = 100,
     rollout_salt: str | None = None,
     allowlisted_install_ids: Sequence[str] = (),
@@ -325,13 +362,21 @@ def build_payload(
     notes: str = "",
 ) -> dict[str, Any]:
     """Construct and validate a release manifest payload."""
+    released_at_value = released_at or _utc_now_iso()
+    if expires_at is None:
+        released_dt = _parse_iso_utc(released_at_value, field_name="released_at")
+        expires_at_value = (released_dt + timedelta(days=DEFAULT_EXPIRY_DAYS)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    else:
+        expires_at_value = expires_at
     raw_payload: dict[str, Any] = {
         "app_id": app_id,
         "channel": channel,
         "version_code": version_code,
+        "revision": version_code if revision is None else revision,
         "version_name": version_name,
         "min_sdk": min_sdk,
-        "released_at": released_at or _utc_now_iso(),
+        "released_at": released_at_value,
+        "expires_at": expires_at_value,
         "artifact": dict(artifact),
         "rollout": {
             "percentage": rollout_percentage,
@@ -368,8 +413,9 @@ def verify_manifest(
     public_key: Ed25519PublicKey,
     *,
     artifact_path: str | os.PathLike[str] | None = None,
+    now: datetime | str | Callable[[], datetime] | None = None,
 ) -> dict[str, Any]:
-    """Verify manifest schema, Ed25519 signature, and optional local artifact.
+    """Verify manifest schema, Ed25519 signature, expiry, and optional local artifact.
 
     Returns the validated payload dict on success.
     """
@@ -411,6 +457,14 @@ def verify_manifest(
     except InvalidSignature as exc:
         raise SignatureVerificationError("Ed25519 signature verification failed") from exc
 
+    current_time = _resolve_now(now)
+    expires_dt = _parse_iso_utc(payload["expires_at"], field_name="expires_at")
+    if current_time >= expires_dt:
+        raise ManifestExpiredError(
+            f"manifest expired at {payload['expires_at']} "
+            f"(now={current_time.strftime('%Y-%m-%dT%H:%M:%SZ')})"
+        )
+
     if artifact_path is not None:
         actual = compute_artifact_metadata(artifact_path)
         expected = payload["artifact"]
@@ -429,23 +483,70 @@ def _extract_payload(manifest_or_payload: Mapping[str, Any]) -> Mapping[str, Any
     return manifest_or_payload
 
 
+def payload_sha256(manifest_or_payload: Mapping[str, Any]) -> str:
+    """Return the canonical SHA-256 hex digest of a validated manifest payload."""
+    normalized = validate_payload(_extract_payload(manifest_or_payload))
+    return hashlib.sha256(canonical_json_bytes(normalized)).hexdigest()
+
+
 def check_rollback(
     manifest_or_payload: Mapping[str, Any],
     current_version_code: int,
     *,
     allow_same: bool = False,
+    current_revision: int | None = None,
+    current_payload_sha256: str | None = None,
 ) -> None:
-    """Prevent version downgrade (and same-version replay unless allow_same=True)."""
+    """Prevent version downgrade, stale revision, and same-revision payload mutation.
+
+    Same-version staged rollout updates are permitted when ``revision`` strictly
+    increases over ``current_revision``. Replaying the same ``revision`` with a
+    different payload digest is always rejected, even when ``allow_same=True``.
+    """
     if not _is_strict_int(current_version_code) or current_version_code < 0:
         raise ValueError("current_version_code must be an integer >= 0")
+    if current_revision is not None and (not _is_strict_int(current_revision) or current_revision < 0):
+        raise ValueError("current_revision must be an integer >= 0")
+
     payload = _extract_payload(manifest_or_payload)
     incoming = payload.get("version_code")
     if not _is_strict_int(incoming) or incoming < 1:
         raise ManifestValidationError("payload.version_code must be an integer >= 1")
+    incoming_revision = payload.get("revision")
+    if not _is_strict_int(incoming_revision) or incoming_revision < 1:
+        raise ManifestValidationError("payload.revision must be an integer >= 1")
+
     if incoming < current_version_code:
         raise RollbackError(
             f"rollback rejected: incoming version_code {incoming} < current {current_version_code}"
         )
+
+    if current_revision is not None:
+        if incoming_revision < current_revision:
+            raise RollbackError(
+                f"stale revision rejected: incoming revision {incoming_revision} < current {current_revision}"
+            )
+        if incoming_revision == current_revision:
+            if current_payload_sha256 is not None:
+                incoming_digest = payload_sha256(payload)
+                if incoming_digest != current_payload_sha256:
+                    raise RollbackError(
+                        f"conflicting payload rejected: revision {incoming_revision} has a different payload"
+                    )
+            if incoming != current_version_code and current_revision > 0:
+                raise RollbackError(
+                    f"conflicting revision rejected: version_code {incoming} reused revision {incoming_revision}"
+                )
+            if not allow_same and incoming == current_version_code:
+                raise RollbackError(
+                    f"replay rejected: incoming version_code {incoming} (revision {incoming_revision}) "
+                    f"== current {current_version_code} (revision {current_revision})"
+                )
+            return
+        # incoming_revision > current_revision and incoming >= current_version_code:
+        # allowed, including same-version staged rollout updates.
+        return
+
     if not allow_same and incoming == current_version_code:
         raise RollbackError(
             f"replay rejected: incoming version_code {incoming} == current {current_version_code}"
@@ -456,20 +557,43 @@ def _state_key(payload: Mapping[str, Any]) -> str:
     return f"{payload['app_id']}:{payload['channel']}"
 
 
-def load_rollback_state(state_path: str | os.PathLike[str]) -> dict[str, int]:
-    """Load per-(app_id:channel) highest accepted version_code from a local JSON file."""
+def load_rollback_state(state_path: str | os.PathLike[str]) -> dict[str, dict[str, Any]]:
+    """Load per-(app_id:channel) highest accepted version/revision state from a local JSON file."""
     path = Path(state_path)
     if not path.exists():
         return {}
     raw = json.loads(path.read_text(encoding="utf-8"))
     if not isinstance(raw, Mapping) or not isinstance(raw.get("versions"), Mapping):
         raise ReleaseError("invalid rollback state file format")
-    versions: dict[str, int] = {}
+    entries: dict[str, dict[str, Any]] = {}
     for key, val in raw["versions"].items():
-        if not isinstance(key, str) or not _is_strict_int(val) or val < 0:
+        if not isinstance(key, str):
             raise ReleaseError(f"invalid rollback state entry for {key!r}")
-        versions[key] = val
-    return versions
+        if _is_strict_int(val) and val >= 0:
+            # Backwards-compatible legacy state entry storing only version_code.
+            entries[key] = {
+                "version_code": val,
+                "revision": val,
+                "payload_sha256": None,
+            }
+        elif isinstance(val, Mapping):
+            v_code = val.get("version_code")
+            rev = val.get("revision")
+            digest = val.get("payload_sha256")
+            if not _is_strict_int(v_code) or v_code < 0:
+                raise ReleaseError(f"invalid rollback state version_code for {key!r}")
+            if not _is_strict_int(rev) or rev < 0:
+                raise ReleaseError(f"invalid rollback state revision for {key!r}")
+            if digest is not None and (not isinstance(digest, str) or not _SHA256_RE.match(digest)):
+                raise ReleaseError(f"invalid rollback state payload_sha256 for {key!r}")
+            entries[key] = {
+                "version_code": v_code,
+                "revision": rev,
+                "payload_sha256": digest,
+            }
+        else:
+            raise ReleaseError(f"invalid rollback state entry for {key!r}")
+    return entries
 
 
 def check_and_update_rollback_state(
@@ -479,21 +603,37 @@ def check_and_update_rollback_state(
     allow_same: bool = False,
     update: bool = False,
 ) -> int:
-    """Validate monotonic version against a local state file and optionally persist it."""
-    payload = _extract_payload(manifest_or_payload)
-    versions = load_rollback_state(state_path)
+    """Validate monotonic version/revision against a local state file and optionally persist it."""
+    payload = validate_payload(_extract_payload(manifest_or_payload))
+    entries = load_rollback_state(state_path)
     key = _state_key(payload)
-    current = versions.get(key, 0)
-    check_rollback(payload, current, allow_same=allow_same)
+    current_entry = entries.get(key)
+    current_version = current_entry["version_code"] if current_entry else 0
+    current_revision = current_entry["revision"] if current_entry else 0
+    current_digest = current_entry["payload_sha256"] if current_entry else None
+
+    check_rollback(
+        payload,
+        current_version,
+        allow_same=allow_same,
+        current_revision=current_revision,
+        current_payload_sha256=current_digest,
+    )
 
     incoming = int(payload["version_code"])
-    if update and incoming >= current:
-        versions[key] = incoming
+    incoming_revision = int(payload["revision"])
+    incoming_digest = payload_sha256(payload)
+    if update and incoming >= current_version and incoming_revision >= current_revision:
+        entries[key] = {
+            "version_code": incoming,
+            "revision": incoming_revision,
+            "payload_sha256": incoming_digest,
+        }
         path = Path(state_path)
         path.parent.mkdir(parents=True, exist_ok=True)
         tmp_path = path.with_suffix(path.suffix + ".tmp")
         tmp_path.write_text(
-            json.dumps({"versions": versions}, sort_keys=True, indent=2) + "\n",
+            json.dumps({"versions": entries}, sort_keys=True, indent=2) + "\n",
             encoding="utf-8",
         )
         os.replace(tmp_path, path)
@@ -531,10 +671,10 @@ def evaluate_rollout(
         version_code=payload["version_code"],
         install_id=install_id,
     )
-    if install_id in rollout["allowlisted_install_ids"]:
-        return RolloutDecision(True, bucket, percentage, "allowlisted")
     if percentage == 0:
         return RolloutDecision(False, bucket, percentage, "halted")
+    if install_id in rollout["allowlisted_install_ids"]:
+        return RolloutDecision(True, bucket, percentage, "allowlisted")
     if percentage == 100:
         return RolloutDecision(True, bucket, percentage, "full_rollout")
     if bucket < percentage:
@@ -592,9 +732,11 @@ def _build_parser() -> argparse.ArgumentParser:
     p_sign.add_argument("--app-id", default=DEFAULT_APP_ID)
     p_sign.add_argument("--channel", default=DEFAULT_CHANNEL, choices=sorted(ALLOWED_CHANNELS))
     p_sign.add_argument("--version-code", type=int, required=True)
+    p_sign.add_argument("--revision", type=int, default=None, help="Positive manifest revision (default: version_code).")
     p_sign.add_argument("--version-name", required=True)
     p_sign.add_argument("--min-sdk", type=int, default=DEFAULT_MIN_SDK)
     p_sign.add_argument("--released-at", default=None, help="ISO-8601 UTC timestamp (default: now).")
+    p_sign.add_argument("--expires-at", default=None, help="ISO-8601 UTC expiry timestamp (default: 30 days after released_at).")
     p_sign.add_argument("--artifact", default=None, help="Local artifact path to hash (SHA-256 + size).")
     p_sign.add_argument("--filename", default=None, help="Artifact filename (when --artifact is omitted).")
     p_sign.add_argument("--sha256", default=None, help="Artifact SHA-256 hex (when --artifact is omitted).")
@@ -609,7 +751,9 @@ def _build_parser() -> argparse.ArgumentParser:
     p_verify.add_argument("--public-key", required=True, help="External PEM public key path.")
     p_verify.add_argument("--manifest", required=True, help="Signed manifest JSON path.")
     p_verify.add_argument("--artifact", default=None, help="Optional local artifact path to verify.")
+    p_verify.add_argument("--now", default=None, help="Optional ISO-8601 UTC clock override for expiry check.")
     p_verify.add_argument("--current-version-code", type=int, default=None)
+    p_verify.add_argument("--current-revision", type=int, default=None)
     p_verify.add_argument("--allow-same-version", action="store_true")
     p_verify.add_argument("--state", default=None, help="Optional local rollback state JSON path.")
     p_verify.add_argument("--update-state", action="store_true", help="Record accepted version into --state.")
@@ -618,7 +762,9 @@ def _build_parser() -> argparse.ArgumentParser:
     p_eval.add_argument("--public-key", default=None, help="External PEM public key path.")
     p_eval.add_argument("--manifest", default=None, help="Signed manifest JSON path.")
     p_eval.add_argument("--install-id", default=None, help="Device/install ID for staged rollout.")
+    p_eval.add_argument("--now", default=None, help="Optional ISO-8601 UTC clock override for expiry check.")
     p_eval.add_argument("--current-version-code", type=int, default=None)
+    p_eval.add_argument("--current-revision", type=int, default=None)
     p_eval.add_argument("--allow-same-version", action="store_true")
     p_eval.add_argument("--offline", action="store_true", help="Return offline defaults without a manifest.")
 
@@ -658,9 +804,11 @@ def main(argv: Sequence[str] | None = None) -> int:
                 app_id=args.app_id,
                 channel=args.channel,
                 version_code=args.version_code,
+                revision=args.revision,
                 version_name=args.version_name,
                 min_sdk=args.min_sdk,
                 released_at=args.released_at,
+                expires_at=args.expires_at,
                 artifact=artifact,
                 rollout_percentage=args.rollout_percent,
                 rollout_salt=args.rollout_salt,
@@ -679,9 +827,14 @@ def main(argv: Sequence[str] | None = None) -> int:
         if args.command == "verify":
             public_key = load_public_key(args.public_key)
             manifest = json.loads(Path(args.manifest).read_text(encoding="utf-8"))
-            payload = verify_manifest(manifest, public_key, artifact_path=args.artifact)
+            payload = verify_manifest(manifest, public_key, artifact_path=args.artifact, now=args.now)
             if args.current_version_code is not None:
-                check_rollback(payload, args.current_version_code, allow_same=args.allow_same_version)
+                check_rollback(
+                    payload,
+                    args.current_version_code,
+                    allow_same=args.allow_same_version,
+                    current_revision=args.current_revision,
+                )
             if args.state is not None:
                 check_and_update_rollback_state(
                     payload,
@@ -696,7 +849,9 @@ def main(argv: Sequence[str] | None = None) -> int:
                         "app_id": payload["app_id"],
                         "channel": payload["channel"],
                         "version_code": payload["version_code"],
+                        "revision": payload["revision"],
                         "version_name": payload["version_name"],
+                        "expires_at": payload["expires_at"],
                     },
                     sort_keys=True,
                 )
@@ -721,9 +876,14 @@ def main(argv: Sequence[str] | None = None) -> int:
                 raise ReleaseError("evaluate requires --public-key, --manifest, and --install-id (or --offline)")
             public_key = load_public_key(args.public_key)
             manifest = json.loads(Path(args.manifest).read_text(encoding="utf-8"))
-            payload = verify_manifest(manifest, public_key)
+            payload = verify_manifest(manifest, public_key, now=args.now)
             if args.current_version_code is not None:
-                check_rollback(payload, args.current_version_code, allow_same=args.allow_same_version)
+                check_rollback(
+                    payload,
+                    args.current_version_code,
+                    allow_same=args.allow_same_version,
+                    current_revision=args.current_revision,
+                )
             decision = evaluate_rollout(payload, args.install_id)
             features = resolve_features(payload, eligible=decision.eligible)
             print(
@@ -731,7 +891,9 @@ def main(argv: Sequence[str] | None = None) -> int:
                     {
                         "mode": "verified",
                         "version_code": payload["version_code"],
+                        "revision": payload["revision"],
                         "version_name": payload["version_name"],
+                        "expires_at": payload["expires_at"],
                         "rollout": asdict(decision),
                         "features": features,
                     },

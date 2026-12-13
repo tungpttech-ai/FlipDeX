@@ -1,5 +1,6 @@
 import contextlib
 import copy
+from datetime import datetime, timezone
 import io
 import json
 import os
@@ -64,6 +65,8 @@ class ReleasesTest(unittest.TestCase):
             artifact_path=self.artifact_path,
         )
         self.assertEqual(verified["version_code"], 3)
+        self.assertEqual(verified["revision"], 3)
+        self.assertIn("expires_at", verified)
         self.assertEqual(verified["artifact"]["sha256"], self.artifact_meta["sha256"])
 
     def test_verify_rejects_tampered_payload_signature_wrong_key_and_artifact(self):
@@ -118,18 +121,170 @@ class ReleasesTest(unittest.TestCase):
             4,
         )
 
+    def test_signed_expires_at_and_injectable_clock(self):
+        old_manifest = self._make_signed_manifest(
+            released_at="2025-01-01T00:00:00Z",
+        )
+        self.assertEqual(old_manifest["payload"]["expires_at"], "2025-01-31T00:00:00Z")
+
+        # Expired against real clock
+        with self.assertRaises(releases.ManifestExpiredError):
+            releases.verify_manifest(old_manifest, self.public_key)
+
+        # Valid with injectable clock (datetime, ISO string, callable)
+        valid_dt = datetime(2025, 1, 15, 12, 0, 0, tzinfo=timezone.utc)
+        verified = releases.verify_manifest(old_manifest, self.public_key, now=valid_dt)
+        self.assertEqual(verified["expires_at"], "2025-01-31T00:00:00Z")
+        releases.verify_manifest(old_manifest, self.public_key, now="2025-01-30T23:59:59Z")
+        releases.verify_manifest(old_manifest, self.public_key, now=lambda: valid_dt)
+
+        # Expired at exact boundary and after
+        with self.assertRaises(releases.ManifestExpiredError):
+            releases.verify_manifest(old_manifest, self.public_key, now="2025-01-31T00:00:00Z")
+
+        # Tampered expires_at breaks Ed25519 signature
+        tampered = copy.deepcopy(old_manifest)
+        tampered["payload"]["expires_at"] = "2099-01-01T00:00:00Z"
+        with self.assertRaises(releases.SignatureVerificationError):
+            releases.verify_manifest(tampered, self.public_key, now=valid_dt)
+
+        # expires_at must be strictly after released_at
+        with self.assertRaises(releases.ManifestValidationError):
+            self._make_signed_manifest(
+                released_at="2026-01-10T00:00:00Z",
+                expires_at="2026-01-10T00:00:00Z",
+            )
+
+    def test_signed_revision_validation_and_tampering(self):
+        default_rev = self._make_signed_manifest(version_code=7)
+        self.assertEqual(default_rev["payload"]["revision"], 7)
+
+        explicit_rev = self._make_signed_manifest(version_code=7, revision=12)
+        verified = releases.verify_manifest(explicit_rev, self.public_key)
+        self.assertEqual(verified["revision"], 12)
+
+        for bad_rev in (0, -1, True):
+            with self.assertRaises(releases.ManifestValidationError):
+                self._make_signed_manifest(version_code=7, revision=bad_rev)
+
+        tampered = copy.deepcopy(explicit_rev)
+        tampered["payload"]["revision"] = 13
+        with self.assertRaises(releases.SignatureVerificationError):
+            releases.verify_manifest(tampered, self.public_key)
+
+    def test_state_revision_monotonicity_payload_digest_and_same_version_rollout(self):
+        state_file = self.root / "state" / "rollout_state.json"
+
+        v4_r4 = self._make_signed_manifest(
+            version_code=4,
+            version_name="0.4.0",
+            revision=4,
+            rollout_percentage=10,
+            notes="10% canary",
+        )
+        self.assertEqual(
+            releases.check_and_update_rollback_state(v4_r4, state_file, update=True),
+            4,
+        )
+
+        # Same version staged rollout progression via higher revision (allowed without allow_same)
+        v4_r5 = self._make_signed_manifest(
+            version_code=4,
+            version_name="0.4.0",
+            revision=5,
+            rollout_percentage=50,
+            notes="50% rollout",
+        )
+        self.assertEqual(
+            releases.check_and_update_rollback_state(v4_r5, state_file, update=True),
+            4,
+        )
+
+        # Same version emergency halt via higher revision
+        v4_r6_halted = self._make_signed_manifest(
+            version_code=4,
+            version_name="0.4.0",
+            revision=6,
+            rollout_percentage=0,
+            allowlisted_install_ids=["qa-flip5-01"],
+            notes="halted",
+        )
+        self.assertEqual(
+            releases.check_and_update_rollback_state(v4_r6_halted, state_file, update=True),
+            4,
+        )
+
+        # Stale revision rejected even with higher version_code and allow_same=True
+        v5_stale = self._make_signed_manifest(
+            version_code=5,
+            version_name="0.5.0",
+            revision=5,
+        )
+        with self.assertRaises(releases.RollbackError):
+            releases.check_and_update_rollback_state(
+                v5_stale, state_file, allow_same=True, update=True
+            )
+
+        # Same revision with different payload rejected even with allow_same=True
+        v4_r6_different = self._make_signed_manifest(
+            version_code=4,
+            version_name="0.4.0",
+            revision=6,
+            rollout_percentage=100,
+            notes="mutated same revision",
+        )
+        with self.assertRaises(releases.RollbackError):
+            releases.check_and_update_rollback_state(
+                v4_r6_different, state_file, allow_same=True, update=False
+            )
+
+        # Exact same revision + identical payload allowed only with allow_same=True
+        with self.assertRaises(releases.RollbackError):
+            releases.check_and_update_rollback_state(
+                v4_r6_halted, state_file, allow_same=False, update=False
+            )
+        self.assertEqual(
+            releases.check_and_update_rollback_state(
+                v4_r6_halted, state_file, allow_same=True, update=False
+            ),
+            4,
+        )
+
+        # Legacy state file format (plain integer version_code) remains readable
+        legacy_state = self.root / "state" / "legacy.json"
+        legacy_state.parent.mkdir(parents=True, exist_ok=True)
+        legacy_state.write_text(json.dumps({"versions": {"dev.flipdex:internal": 4}}), encoding="utf-8")
+        self.assertEqual(
+            releases.check_and_update_rollback_state(v4_r5, legacy_state, update=True),
+            4,
+        )
+
     def test_staged_rollout_determinism_monotonicity_and_allowlist(self):
         halted = self._make_signed_manifest(
             rollout_percentage=0,
             allowlisted_install_ids=["qa-flip5-01"],
         )
-        d_allow = releases.evaluate_rollout(halted, "qa-flip5-01")
-        self.assertTrue(d_allow.eligible)
-        self.assertEqual(d_allow.reason, "allowlisted")
+        # 0% rollout halts everyone, including allowlisted devices
+        d_allow_halted = releases.evaluate_rollout(halted, "qa-flip5-01")
+        self.assertFalse(d_allow_halted.eligible)
+        self.assertEqual(d_allow_halted.reason, "halted")
+        self.assertEqual(
+            releases.resolve_features(halted, eligible=d_allow_halted.eligible),
+            releases.OFFLINE_FEATURE_DEFAULTS,
+        )
 
         d_other = releases.evaluate_rollout(halted, "device-regular-1")
         self.assertFalse(d_other.eligible)
         self.assertEqual(d_other.reason, "halted")
+
+        # Allowlist applies when rollout percentage > 0
+        partial = self._make_signed_manifest(
+            rollout_percentage=1,
+            allowlisted_install_ids=["qa-flip5-01"],
+        )
+        d_allow = releases.evaluate_rollout(partial, "qa-flip5-01")
+        self.assertTrue(d_allow.eligible)
+        self.assertEqual(d_allow.reason, "allowlisted")
 
         full = self._make_signed_manifest(rollout_percentage=100, allowlisted_install_ids=[])
         self.assertTrue(releases.evaluate_rollout(full, "device-regular-1").eligible)
@@ -215,7 +370,7 @@ class ReleasesTest(unittest.TestCase):
             "--version-code", "10",
             "--version-name", "0.3.0-internal.2",
             "--artifact", str(self.artifact_path),
-            "--rollout-percent", "0",
+            "--rollout-percent", "1",
             "--allow-install", "qa-1",
             "--feature", "hdmi_play_billing_handoff=true",
         ])
@@ -231,7 +386,10 @@ class ReleasesTest(unittest.TestCase):
             "--update-state",
         ])
         self.assertEqual(code, 0, err)
-        self.assertTrue(json.loads(out)["verified"])
+        verify_data = json.loads(out)
+        self.assertTrue(verify_data["verified"])
+        self.assertEqual(verify_data["revision"], 10)
+        self.assertIn("expires_at", verify_data)
 
         # Re-verifying same version without --allow-same-version fails rollback check
         code, _, err = self._run_cli([
@@ -243,7 +401,7 @@ class ReleasesTest(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertIn("replay rejected", err)
 
-        # Evaluate allowlisted install ID
+        # Evaluate allowlisted install ID when rollout > 0
         code, out, err = self._run_cli([
             "evaluate",
             "--public-key", str(cli_pub),
@@ -255,6 +413,71 @@ class ReleasesTest(unittest.TestCase):
         data = json.loads(out)
         self.assertTrue(data["rollout"]["eligible"])
         self.assertTrue(data["features"]["hdmi_play_billing_handoff"])
+
+        # Same-version halt via higher revision (11) halts even allowlisted qa-1
+        halted_manifest_path = self.root / "manifest_halted.json"
+        code, _, err = self._run_cli([
+            "sign",
+            "--private-key", str(cli_priv),
+            "--output", str(halted_manifest_path),
+            "--version-code", "10",
+            "--revision", "11",
+            "--version-name", "0.3.0-internal.2",
+            "--artifact", str(self.artifact_path),
+            "--rollout-percent", "0",
+            "--allow-install", "qa-1",
+            "--feature", "hdmi_play_billing_handoff=true",
+        ])
+        self.assertEqual(code, 0, err)
+
+        code, out, err = self._run_cli([
+            "verify",
+            "--public-key", str(cli_pub),
+            "--manifest", str(halted_manifest_path),
+            "--state", str(state_path),
+            "--update-state",
+        ])
+        self.assertEqual(code, 0, err)
+        self.assertEqual(json.loads(out)["revision"], 11)
+
+        code, out, err = self._run_cli([
+            "evaluate",
+            "--public-key", str(cli_pub),
+            "--manifest", str(halted_manifest_path),
+            "--install-id", "qa-1",
+        ])
+        self.assertEqual(code, 0, err)
+        halted_data = json.loads(out)
+        self.assertFalse(halted_data["rollout"]["eligible"])
+        self.assertEqual(halted_data["rollout"]["reason"], "halted")
+        self.assertEqual(halted_data["features"], releases.OFFLINE_FEATURE_DEFAULTS)
+
+        # CLI expiry check with --now
+        old_manifest_path = self.root / "manifest_old.json"
+        code, _, err = self._run_cli([
+            "sign",
+            "--private-key", str(cli_priv),
+            "--output", str(old_manifest_path),
+            "--version-code", "12",
+            "--version-name", "0.3.0-internal.3",
+            "--released-at", "2025-01-01T00:00:00Z",
+            "--artifact", str(self.artifact_path),
+        ])
+        self.assertEqual(code, 0, err)
+        code, _, err = self._run_cli([
+            "verify",
+            "--public-key", str(cli_pub),
+            "--manifest", str(old_manifest_path),
+        ])
+        self.assertEqual(code, 1)
+        self.assertIn("expired", err)
+        code, _, err = self._run_cli([
+            "verify",
+            "--public-key", str(cli_pub),
+            "--manifest", str(old_manifest_path),
+            "--now", "2025-01-15T00:00:00Z",
+        ])
+        self.assertEqual(code, 0, err)
 
         # Evaluate offline mode
         code, out, err = self._run_cli(["evaluate", "--offline"])
