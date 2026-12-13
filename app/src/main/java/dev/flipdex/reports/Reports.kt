@@ -22,7 +22,14 @@ object Reports {
         val store = runCatching {
             app = context.applicationContext
             work = WorkManager.getInstance(context)
-            ReportQueue(File(context.noBackupFilesDir, "reports"), BuildConfig.REPORT_URL)
+            val info = context.packageManager.getPackageInfo(
+                context.packageName, android.content.pm.PackageManager.PackageInfoFlags.of(0L)
+            )
+            // Older builds removed the entire queue on opt-out, so absence on upgrade is ambiguous.
+            ReportQueue(
+                File(context.noBackupFilesDir, "reports"), BuildConfig.REPORT_URL,
+                freshInstall = info.firstInstallTime == info.lastUpdateTime
+            )
         }.getOrNull() ?: return
         queue = store
         if (!available) return

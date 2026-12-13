@@ -17,7 +17,7 @@ systemctl --user restart flipdex-reports
 
 ### Chẩn đoán màn hình đen
 
-1. Bật **Cài đặt → Tùy chọn → Tự động gửi báo cáo lỗi** trước khi cắm cáp. Ứng dụng lên lịch lấy mẫu khoảng 5 giây sau khi bắt đầu DeX hoặc thêm/bớt màn hình, kể cả khi không có ngoại lệ.
+1. Bản cài mới từ 0.2.2 bật sẵn báo cáo. Khi nâng cấp, kiểm tra **Cài đặt → Tùy chọn → Tự động gửi báo cáo lỗi** trước khi cắm cáp. Ứng dụng lên lịch lấy mẫu khoảng 5 giây sau khi bắt đầu DeX hoặc thêm/bớt màn hình, kể cả khi không có ngoại lệ.
 2. Khi lỗi còn xảy ra, giữ nguyên cáp và chế độ gập. Nhấn **Gửi chẩn đoán màn hình** và ghi lại mã 8 ký tự. Mã này xác nhận báo cáo đã vào hàng đợi, không đảm bảo máy chủ đã nhận.
 3. Từ thư mục gốc trên máy Fedora, chạy `python3 server/lookup.py 1234abcd` với mã thực. Truy vấn chỉ đọc tệp `~/.local/share/flipdex-reports/reports.sqlite3`. So sánh với một báo cáo khi hoạt động bình thường.
 
@@ -75,6 +75,6 @@ Cơ sở dữ liệu được tạo khi có báo cáo hợp lệ đầu tiên. M
 
 Dùng cùng tham số cho bản release hoặc đặt `FLIPDEX_REPORT_URL=https://reports.example.com/v1/reports` trong `~/.gradle/gradle.properties`. Không đặt bí mật trong URL. Thiếu URL thì ứng dụng ẩn công tắc và không thu thập. Đổi máy chủ sẽ xóa hàng đợi và yêu cầu người dùng bật lại.
 
-Bật **Cài đặt → Tùy chọn → Tự động gửi báo cáo lỗi**. Khi ứng dụng chính gặp ngoại lệ Java/Kotlin chưa xử lý, báo cáo được lưu trước khi thoát và lên lịch gửi lần mở sau. Lỗi gắn lớp phủ, kết nối Shizuku, tạo màn hình ảo và gắn widget được lên lịch ngay. Không thu thập ANR, lỗi native hay stack trace của tiến trình Shizuku riêng.
+Tùy chọn **Cài đặt → Tùy chọn → Tự động gửi báo cáo lỗi** mặc định bật khi cài mới có URL. Khi nâng cấp từ 0.2.1, ứng dụng chỉ tiếp tục gửi nếu đã bật cho cùng URL. Khi ứng dụng chính gặp ngoại lệ Java/Kotlin chưa xử lý, báo cáo được lưu trước khi thoát và lên lịch gửi lần mở sau. Lỗi gắn lớp phủ, kết nối Shizuku, tạo màn hình ảo và gắn widget được lên lịch ngay. Không thu thập ANR, lỗi native hay stack trace của tiến trình Shizuku riêng.
 
 Mỗi báo cáo có UUID ngẫu nhiên mới, thời gian máy theo mili giây Unix, versionCode, Android SDK, nhóm lỗi, lớp ngoại lệ và tối đa 16 vị trí trong mã FlipDeX. Không gửi nội dung ngoại lệ, Logcat, văn bản nhập hoặc mã định danh thiết bị. WorkManager thử lại khi lỗi mạng, HTTP 408, 429 hoặc 5xx. Bộ nhớ riêng ngoài bản sao lưu giữ tối đa 20 báo cáo. Tắt tùy chọn để xóa hàng đợi, các báo cáo đã chuyển tới máy chủ vẫn tuân theo thời hạn lưu của máy chủ.

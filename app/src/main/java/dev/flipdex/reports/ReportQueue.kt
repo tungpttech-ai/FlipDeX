@@ -7,25 +7,36 @@ import java.util.UUID
 
 enum class Failure { CRASH, OVERLAY, SHIZUKU_BIND, VIRTUAL_DISPLAY, COVER_WIDGET, DISPLAY_CHECK, MANUAL, DESKTOP_HOME, HELPER_LOST }
 
-internal class ReportQueue(private val dir: File, private val endpoint: String) {
-    private val consent = File(dir, "endpoint-v2")
-    @Volatile var enabled = endpoint.isNotEmpty() && consent.isFile && consent.readText() == endpoint
+internal class ReportQueue(
+    private val dir: File,
+    private val endpoint: String,
+    freshInstall: Boolean,
+) {
+    // An empty endpoint records an explicit off state separately from a first run.
+    private val preference = File(dir, "endpoint-v2")
+    @Volatile var enabled = false
         private set
 
     init {
-        if (!enabled && dir.exists()) setEnabled(false)
+        val saved = preference.takeIf { it.isFile }?.readText()
+        when {
+            endpoint.isNotEmpty() && saved == endpoint -> enabled = true
+            freshInstall && !dir.exists() && endpoint.isNotEmpty() -> setEnabled(true)
+            else -> setEnabled(false)
+        }
     }
 
     @Synchronized
     fun setEnabled(value: Boolean) {
-        if (value && endpoint.isNotEmpty()) {
-            dir.mkdirs()
-            consent.writeText(endpoint)
+        val next = value && endpoint.isNotEmpty()
+        dir.mkdirs()
+        if (next) {
+            preference.writeText(endpoint)
             enabled = true
         } else {
             enabled = false
-            check(!consent.exists() || consent.delete())
-            check(dir.deleteRecursively())
+            if (!preference.isFile || preference.length() != 0L) preference.writeText("")
+            dir.listFiles().orEmpty().filter { it != preference }.forEach { check(it.deleteRecursively()) }
         }
     }
 

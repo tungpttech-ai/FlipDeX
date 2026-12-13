@@ -59,7 +59,7 @@ Bật Shizuku, cấp quyền cho FlipDeX và cho phép hiển thị trên ứng 
 
 ## Báo cáo lỗi tự động
 
-Xem [hướng dẫn triển khai máy chủ và cấu hình APK](server/README.md). Khi đã cấu hình máy chủ, người dùng có thể bật **Cài đặt → Tùy chọn → Tự động gửi báo cáo lỗi**. Mặc định tắt.
+Xem [hướng dẫn triển khai máy chủ và cấu hình APK](server/README.md). Từ 0.2.2, bản cài mới có máy chủ đã cấu hình mặc định gửi lỗi, cấu hình FlipDeX và thông tin kết nối màn hình. Tắt ở **Cài đặt → Tùy chọn → Tự động gửi báo cáo lỗi** để xóa hàng đợi và ngừng gửi. Khi nâng cấp, ứng dụng giữ trạng thái cũ.
 
 ## Yêu cầu & Cài đặt
 1. Cài đặt và khởi chạy [Shizuku](https://github.com/RikkaApps/Shizuku).

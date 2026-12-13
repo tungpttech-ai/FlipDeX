@@ -8,17 +8,32 @@ import org.junit.rules.TemporaryFolder
 
 class ReportQueueTest {
     @get:Rule val temp = TemporaryFolder()
-    private fun queue(url: String = "https://example.org/v1/reports") =
-        ReportQueue(temp.root.resolve("reports"), url)
+    private fun queue(url: String = "https://example.org/v1/reports", fresh: Boolean = true) =
+        ReportQueue(temp.root.resolve("reports"), url, fresh)
 
-    @Test fun consentIsRequiredAndBoundToEndpoint() {
+    @Test fun enabledByDefaultAndBoundToEndpoint() {
         val store = queue()
-        assertNull(store.save(Failure.CRASH, Error(), 2, 35))
-        store.setEnabled(true)
+        assertTrue(store.enabled)
         val file = store.save(Failure.CRASH, Error(), 2, 35)!!
         assertEquals(listOf(file), queue().pending())
         assertFalse(queue("https://other.example.org/v1/reports").enabled)
         assertFalse(file.exists())
+        assertFalse(queue("https://other.example.org/v1/reports").enabled)
+    }
+
+    @Test fun missingUrlCannotEnableReports() {
+        val store = queue("")
+        store.setEnabled(true)
+        assertFalse(store.enabled)
+        assertNull(store.save(Failure.CRASH, Error(), 2, 35))
+    }
+
+    @Test fun upgradesPreserveLegacySettings() {
+        assertFalse(queue(fresh = false).enabled)
+        queue().setEnabled(true)
+        assertTrue(queue(fresh = false).enabled)
+        queue().setEnabled(false)
+        assertFalse(queue(fresh = false).enabled)
     }
 
     @Test fun limitsQueueAndDeletesAfterOptOut() {
@@ -27,7 +42,8 @@ class ReportQueueTest {
         repeat(24) { store.save(Failure.VIRTUAL_DISPLAY, null, 2, 35) }
         assertEquals(20, store.pending().size)
         store.setEnabled(false)
-        assertFalse(temp.root.resolve("reports").exists())
+        assertEquals(listOf("endpoint-v2"), temp.root.resolve("reports").list()!!.toList())
+        assertNull(store.save(Failure.CRASH, Error(), 2, 35))
         assertFalse(queue().enabled)
     }
 
