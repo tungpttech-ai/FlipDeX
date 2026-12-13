@@ -13,12 +13,14 @@ object Reports {
     private const val TAG = "flipdex-reports"
     private val writer = Executors.newSingleThreadExecutor()
     private var queue: ReportQueue? = null
+    private lateinit var app: Context
     private lateinit var work: WorkManager
     val enabled get() = queue?.enabled == true
     val available get() = queue != null && BuildConfig.REPORT_URL.isNotEmpty()
 
     fun install(context: Context) {
         val store = runCatching {
+            app = context.applicationContext
             work = WorkManager.getInstance(context)
             ReportQueue(File(context.noBackupFilesDir, "reports"), BuildConfig.REPORT_URL)
         }.getOrNull() ?: return
@@ -38,12 +40,23 @@ object Reports {
 
     fun setEnabled(value: Boolean): Boolean = runCatching {
         queue?.setEnabled(value)
-        if (!value) work.cancelAllWorkByTag(TAG)
+        if (!value) {
+            Diagnostics.clear()
+            work.cancelAllWorkByTag(TAG)
+        }
         enabled == value
     }.getOrDefault(false)
 
-    private fun save(kind: Failure, error: Throwable?) =
-        queue?.save(kind, error, BuildConfig.VERSION_CODE, Build.VERSION.SDK_INT)
+    private fun save(kind: Failure, error: Throwable?): File? {
+        if (!enabled) return null
+        val details = runCatching { Diagnostics.snapshot(app) }.getOrNull()
+        return queue?.save(kind, error, BuildConfig.VERSION_CODE, Build.VERSION.SDK_INT, details)
+    }
+
+    fun manual(): String? = runCatching {
+        Diagnostics.record(Step.MANUAL)
+        save(Failure.MANUAL, null)?.also(::schedule)?.nameWithoutExtension?.take(8)
+    }.getOrNull()
 
     fun capture(kind: Failure, error: Throwable? = null) {
         if (enabled) writer.execute { runCatching { save(kind, error)?.let(::schedule) } }

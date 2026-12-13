@@ -790,7 +790,7 @@ private fun ReportingToggle() {
     val host = remember { java.net.URI(BuildConfig.REPORT_URL).host }
     ToggleRow(
         title = "Tự động gửi báo cáo lỗi",
-        subtitle = "Gửi loại lỗi, vị trí trong mã FlipDeX, thời gian, phiên bản ứng dụng và Android tới $host. Tắt để xóa báo cáo chưa gửi.",
+        subtitle = "Gửi lỗi, cấu hình FlipDeX, mẫu máy, phiên bản Android và diễn biến kết nối màn hình tới $host kể cả khi DeX không bị văng. Không gửi nội dung màn hình hay phím gõ. Tắt để xóa báo cáo chưa gửi.",
         checked = reporting,
         enabled = !saving,
         onCheckedChange = { value ->
@@ -805,6 +805,18 @@ private fun ReportingToggle() {
             }
         }
     )
+    if (reporting) {
+        var result by remember { mutableStateOf("") }
+        OutlinedButton(enabled = !saving, onClick = {
+            saving = true
+            scope.launch {
+                val code = withContext(Dispatchers.IO) { Reports.manual() }
+                result = if (code != null) "Đã xếp hàng gửi. Mã báo cáo $code" else "Không thể lưu báo cáo"
+                saving = false
+            }
+        }) { Text("Gửi chẩn đoán màn hình") }
+        if (result.isNotEmpty()) Text(result, color = Color.White, fontSize = 13.sp)
+    }
 }
 
 @Composable
