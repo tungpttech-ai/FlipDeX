@@ -7,36 +7,42 @@
   <title>FlipDeX — Samsung DeX &amp; 3 Màn Hình cho Galaxy Z Flip 5 (Nội bộ)</title>
   <style>
     :root {
-      --bg: #0b1020;
-      --bg-elev: #121933;
-      --bg-card: #161f3f;
-      --border: rgba(148, 163, 184, 0.2);
-      --text: #f1f5f9;
-      --muted: #94a3b8;
-      --accent: #38bdf8;
-      --accent-2: #818cf8;
-      --warn-bg: rgba(245, 158, 11, 0.14);
-      --warn-border: rgba(245, 158, 11, 0.45);
-      --warn-text: #fde68a;
-      --ok: #34d399;
+      --bg: #faf9fe;
+      --bg-elev: #ffffff;
+      --bg-card: #ffffff;
+      --border: rgba(91, 33, 182, 0.12);
+      --text: #141226;
+      --muted: #52516b;
+      --accent: #6d28d9;
+      --accent-2: #8b5cf6;
+      --lilac-glow-1: rgba(196, 181, 253, 0.62);
+      --lilac-glow-2: rgba(216, 180, 254, 0.34);
+      --lilac-glow-hero: rgba(196, 181, 253, 0.28);
+      --warn-bg: #fffbeb;
+      --warn-border: #f59e0b;
+      --warn-text: #92400e;
+      --ok: #059669;
       --radius: 16px;
-      --maxw: 1080px;
+      --maxw: 1140px;
     }
 
-    @media (prefers-color-scheme: light) {
+    @media (prefers-color-scheme: dark) {
       :root {
-        --bg: #f8fafc;
-        --bg-elev: #ffffff;
-        --bg-card: #ffffff;
-        --border: rgba(15, 23, 42, 0.12);
-        --text: #0f172a;
-        --muted: #475569;
-        --accent: #0284c7;
-        --accent-2: #4f46e5;
-        --warn-bg: #fffbeb;
-        --warn-border: #f59e0b;
-        --warn-text: #92400e;
-        --ok: #059669;
+        --bg: #0f0d1a;
+        --bg-elev: #171426;
+        --bg-card: #1b1730;
+        --border: rgba(196, 181, 253, 0.18);
+        --text: #f5f3ff;
+        --muted: #b4afd0;
+        --accent: #a78bfa;
+        --accent-2: #c4b5fd;
+        --lilac-glow-1: rgba(167, 139, 250, 0.36);
+        --lilac-glow-2: rgba(192, 132, 252, 0.18);
+        --lilac-glow-hero: rgba(167, 139, 250, 0.18);
+        --warn-bg: rgba(245, 158, 11, 0.14);
+        --warn-border: rgba(245, 158, 11, 0.45);
+        --warn-text: #fde68a;
+        --ok: #34d399;
       }
     }
 
@@ -130,13 +136,15 @@
 
     /* Hero */
     .hero {
-      padding: 56px 0 44px;
-      background: radial-gradient(900px 420px at 50% -80px, rgba(56, 189, 248, 0.16), transparent 70%);
+      padding: 64px 0 56px;
+      background:
+        radial-gradient(920px 460px at 74% 22%, var(--lilac-glow-hero), transparent 72%);
+      overflow-x: clip;
     }
     .hero-grid {
       display: grid;
-      grid-template-columns: 1.2fr 1fr;
-      gap: 32px;
+      grid-template-columns: minmax(0, 0.95fr) minmax(0, 1.25fr);
+      gap: 40px;
       align-items: center;
     }
     .pill {
@@ -145,30 +153,31 @@
       gap: 8px;
       font-size: 0.85rem;
       font-weight: 600;
-      padding: 6px 12px;
+      padding: 6px 13px;
       border-radius: 999px;
       border: 1px solid var(--border);
       background: var(--bg-elev);
       color: var(--muted);
-      margin-bottom: 16px;
+      margin-bottom: 18px;
+      box-shadow: 0 2px 10px rgba(109, 40, 217, 0.06);
     }
     .dot {
       width: 8px;
       height: 8px;
       border-radius: 50%;
-      background: #f59e0b;
+      background: var(--accent-2);
     }
     h1 {
-      margin: 0 0 14px;
-      font-size: clamp(2rem, 4.2vw, 3rem);
-      line-height: 1.15;
+      margin: 0 0 16px;
+      font-size: clamp(2.05rem, 4vw, 3.05rem);
+      line-height: 1.14;
       letter-spacing: -0.03em;
     }
     .hero p.lead {
-      margin: 0 0 24px;
+      margin: 0 0 26px;
       color: var(--muted);
       font-size: 1.06rem;
-      max-width: 56ch;
+      max-width: 50ch;
     }
     .actions {
       display: flex;
@@ -180,82 +189,64 @@
       display: inline-flex;
       align-items: center;
       gap: 8px;
-      padding: 11px 18px;
+      padding: 12px 20px;
       border-radius: 12px;
       font-weight: 600;
       font-size: 0.95rem;
       border: 1px solid var(--border);
-      transition: transform 0.15s ease, border-color 0.15s ease;
+      transition: transform 0.15s ease, border-color 0.15s ease, box-shadow 0.15s ease;
     }
     .btn:hover { transform: translateY(-1px); text-decoration: none; }
     .btn-primary {
       background: linear-gradient(135deg, var(--accent), var(--accent-2));
       color: #ffffff;
       border-color: transparent;
+      box-shadow: 0 10px 24px rgba(109, 40, 217, 0.22);
     }
-    .btn-disabled {
-      background: var(--warn-bg);
-      border-color: var(--warn-border);
-      color: var(--warn-text);
-      cursor: not-allowed;
+    .btn-primary:hover {
+      box-shadow: 0 14px 28px rgba(109, 40, 217, 0.28);
     }
-    .btn-disabled:hover { transform: none; }
-
-    /* Visual 3-screen diagram card */
-    .diagram-card {
-      background: var(--bg-card);
-      border: 1px solid var(--border);
-      border-radius: var(--radius);
-      padding: 20px;
-      box-shadow: 0 18px 40px rgba(2, 6, 23, 0.25);
-    }
-    .diagram-title {
-      font-size: 0.82rem;
-      text-transform: uppercase;
-      letter-spacing: 0.06em;
-      color: var(--muted);
-      margin-bottom: 12px;
-      display: flex;
-      justify-content: space-between;
-      align-items: center;
-    }
-    .screens {
-      display: grid;
-      grid-template-columns: 1.5fr 1fr;
-      gap: 12px;
-    }
-    .screen-box {
-      border: 1px solid var(--border);
-      border-radius: 12px;
-      padding: 12px;
+    .btn-secondary {
       background: var(--bg-elev);
+      color: var(--text);
+      border-color: var(--border);
     }
-    .screen-box.dex {
-      grid-row: span 2;
+    .btn-secondary:hover {
+      border-color: color-mix(in srgb, var(--accent) 40%, var(--border));
+    }
+
+    /* Hero device visual with soft lilac glow */
+    .hero-visual {
+      position: relative;
       display: flex;
-      flex-direction: column;
-      justify-content: space-between;
-      min-height: 170px;
-      border-color: color-mix(in srgb, var(--accent) 45%, var(--border));
+      align-items: center;
+      justify-content: center;
+      padding: 12px 0;
     }
-    .screen-label {
-      font-size: 0.78rem;
-      font-weight: 700;
-      color: var(--accent);
-      margin-bottom: 4px;
+    .hero-visual::before {
+      content: "";
+      position: absolute;
+      inset: -6% -4%;
+      border-radius: 999px;
+      background: radial-gradient(
+        68% 62% at 52% 50%,
+        var(--lilac-glow-1) 0%,
+        var(--lilac-glow-2) 45%,
+        transparent 76%
+      );
+      filter: blur(28px);
+      z-index: 0;
+      pointer-events: none;
     }
-    .screen-meta { font-size: 0.82rem; color: var(--muted); }
-    .window-bars {
-      display: grid;
-      grid-template-columns: 1fr 1fr;
-      gap: 6px;
-      margin-top: 12px;
-    }
-    .win {
-      height: 44px;
-      border-radius: 8px;
-      border: 1px dashed var(--border);
-      background: rgba(56, 189, 248, 0.08);
+    .hero-device-img {
+      position: relative;
+      z-index: 1;
+      display: block;
+      width: 100%;
+      max-width: 660px;
+      height: auto;
+      object-fit: contain;
+      filter: drop-shadow(0 22px 36px rgba(91, 33, 182, 0.16));
     }
 
     /* Sections */
@@ -310,7 +301,7 @@
       display: inline-flex;
       align-items: center;
       justify-content: center;
-      background: rgba(56, 189, 248, 0.14);
+      background: color-mix(in srgb, var(--accent) 12%, transparent);
       color: var(--accent);
     }
 
@@ -388,11 +379,8 @@
 
     @media (max-width: 860px) {
       .hero-grid, .grid-3, .grid-2 { grid-template-columns: 1fr; }
-      .hero { padding: 36px 0 32px; }
-    }
-    @media (max-width: 540px) {
-      .screens { grid-template-columns: 1fr; }
-      .screen-box.dex { grid-row: auto; min-height: 120px; }
+      .hero { padding: 40px 0 36px; }
+      .hero-visual { margin-top: 8px; }
     }
   </style>
 </head>
@@ -430,47 +418,23 @@
             <span class="dot" aria-hidden="true"></span>
             Galaxy Z Flip 5 · Android 14–16 / One UI 6–8
           </div>
-          <h1>Samsung DeX &amp; Trình khởi chạy 3 màn hình cho Z Flip 5</h1>
+          <h1>FlipDeX — Không gian DeX 3 màn hình cho Z Flip 5</h1>
           <p class="lead">
             Mở rộng Galaxy Z Flip 5 thành không gian làm việc màn hình ngoài qua HDMI / USB-C cùng bàn rê Touchpad kiểu laptop, bàn phím Deck và Cover Screen Launcher.
           </p>
           <div class="actions">
-            <span class="btn btn-disabled" aria-disabled="true">
-              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" aria-hidden="true">
-                <circle cx="12" cy="12" r="9" stroke="currentColor" stroke-width="2"/>
-                <path d="M12 8v5M12 16.5h.01" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>
-              </svg>
-              Chưa có APK công khai (Nội bộ)
-            </span>
-            <a class="btn btn-primary" href="#cai-dat">Hướng dẫn build &amp; cài đặt</a>
+            <a class="btn btn-primary" href="#tinh-nang">Khám phá tính năng</a>
+            <a class="btn btn-secondary" href="#cai-dat">Hướng dẫn build &amp; cài đặt</a>
           </div>
         </div>
 
-        <div class="diagram-card" aria-label="Minh họa chế độ 3 màn hình FlipDeX">
-          <div class="diagram-title">
-            <span>Kiến trúc 3 màn hình song song</span>
-            <span>HDMI / USB-C</span>
-          </div>
-          <div class="screens">
-            <div class="screen-box dex">
-              <div>
-                <div class="screen-label">Màn hình ngoài (DeX)</div>
-                <div class="screen-meta">VirtualDisplay tin cậy qua Shizuku · Freeform · 720p–1440p</div>
-              </div>
-              <div class="window-bars" aria-hidden="true">
-                <div class="win"></div>
-                <div class="win"></div>
-              </div>
-            </div>
-            <div class="screen-box">
-              <div class="screen-label">Màn hình chính</div>
-              <div class="screen-meta">Touchpad Laptop 1–4 ngón &amp; Bàn phím PC Deck</div>
-            </div>
-            <div class="screen-box">
-              <div class="screen-label">Màn hình phụ (Cover)</div>
-              <div class="screen-meta">Đồng hồ khóa, lưới ứng dụng &amp; điều khiển DeX</div>
-            </div>
-          </div>
+        <div class="hero-visual">
+          <img
+            src="aura_devices.webp"
+            alt="Minh họa FlipDeX chạy Samsung DeX trên màn hình ngoài cùng Galaxy Z Flip 5"
+            class="hero-device-img"
+            decoding="async"
+          >
         </div>
       </div>
     </section>
