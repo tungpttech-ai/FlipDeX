@@ -9,7 +9,7 @@ Tài liệu này mô tả quy trình xác minh trước phát hành, kế hoạc
 Workflow `Verify` chạy trên mọi `pull_request` và `push` với cấu hình tối giản quyền:
 
 - **Quyền hạn:** `permissions: contents: read`. Không sử dụng `secrets`, không ký APK, không publish/upload bản phát hành.
-- **Môi trường:** runner chuẩn `ubuntu-24.04`, `actions/checkout` được pin theo commit SHA (`11bd71901bbe5b1630ceea73d27597364c9af683` — v4.2.2) với `persist-credentials: false`; dùng `JAVA_HOME_21_X64` (JDK 21), Android SDK 35 và `python3` (3.11+) có sẵn trên runner.
+- **Môi trường:** runner chuẩn `ubuntu-24.04`, `actions/checkout` được pin theo commit SHA (`3d3c42e5aac5ba805825da76410c181273ba90b1` — v7.0.1) với `persist-credentials: false`; dùng `JAVA_HOME_21_X64` (JDK 21), Android SDK 35 và `python3` (3.11+) có sẵn trên runner.
 - **Kiểm tra chuỗi cung ứng:**
   - Xác minh SHA-256 của `gradle/wrapper/gradle-wrapper.jar` (`3b8a25775a69158b5ad2b1d17a80a88dc7b40a352a73eb27d06c612a7ce68e98`).
   - Xác minh `gradle/wrapper/gradle-wrapper.properties` dùng `https://services.gradle.org/distributions/` và `validateDistributionUrl=true`.
