@@ -32,29 +32,32 @@ Ví dụ payload hợp lệ:
 
 ## Cách sử dụng CLI
 
-- Tham số `--actor <user_id>` là **bắt buộc** để chỉ định danh tính vận hành viên đáng tin cậy từ dòng lệnh. Công cụ không bao giờ đọc danh tính từ payload.
+- Tham số `--actor <user_id>` là **bắt buộc** để chỉ định danh tính tài khoản đáng tin cậy từ dòng lệnh. Công cụ không bao giờ đọc danh tính từ payload.
+- **Yêu cầu RBAC khi nhập (`--apply`):** `ticket_bridge.submit` gọi `management.create_ticket`, vì vậy `--actor <user_id>` **bắt buộc phải là một tài khoản đã tồn tại, đang `active` và có vai trò `User`** trong cơ sở dữ liệu quản lý mục tiêu — **không được dùng `Owner`** (hay `Support`, `Developer`, `Finance`), vì `Owner` không có quyền tạo ticket theo mô hình RBAC chặt.
 - Mặc định công cụ chạy ở chế độ **xem trước an toàn** (preview): chỉ xác thực và hiển thị các trường siêu dữ liệu (`schema`, `id`, `category`, `version`, `sdk`), **không hiển thị `message`** và không ghi vào cơ sở dữ liệu.
 - Khi thêm `--apply`, bắt buộc truyền `--db <đường_dẫn_db>`. Công cụ nạp động hàm `submit(db_path, actor, request_id, category, message)` từ mô-đun cùng thư mục `ticket_bridge.py` tại thời điểm chạy. Thao tác gửi có tính lũy đẳng (idempotent) theo `request_id` (`id`).
 
 ### Xem trước từ tệp (mặc định, an toàn)
 
 ```bash
-python3 server/support_import.py --actor operator_01 path/to/support.json
+python3 server/support_import.py --actor alice path/to/support.json
 ```
 
 ### Xem trước từ `stdin`
 
 ```bash
-python3 server/support_import.py --actor operator_01 < path/to/support.json
+python3 server/support_import.py --actor alice < path/to/support.json
 ```
 
 ### Nhập vào hệ thống quản lý (`--apply`)
 
+Đảm bảo CSDL đã được khởi tạo và tài khoản `User` (ví dụ `alice`) đã tồn tại trong `management.sqlite3` (tạo bằng `python3 server/management.py --db /path/to/management.sqlite3 --actor owner user-create alice User`):
+
 ```bash
 python3 server/support_import.py \
-  --actor operator_01 \
+  --actor alice \
   --apply \
-  --db /path/to/tickets.sqlite3 \
+  --db /path/to/management.sqlite3 \
   path/to/support.json
 ```
 

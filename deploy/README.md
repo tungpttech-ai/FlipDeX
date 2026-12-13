@@ -34,25 +34,61 @@ Thư mục `deploy/` chứa các tệp cấu hình dịch vụ `systemd` cấp n
 
 Thực hiện các bước sau từ thư mục gốc của kho mã nguồn trên máy Fedora (không tự động kích hoạt khi chỉ đọc tài liệu):
 
-1. Tạo thư mục triển khai và môi trường ảo Python:
+1. Tạo thư mục triển khai, chỉ sao chép các tệp runtime `.py` (cùng `requirements.txt`) và tài nguyên tĩnh trong `website/` (không sao chép `test_*.py`, tài liệu `*.md`, `.venv` hay `__pycache__`), rồi tạo môi trường ảo Python:
 
 ```bash
-install -d -m 700 ~/.local/share/flipdex-admin ~/.local/share/flipdex-admin/data
-cp -a server website ~/.local/share/flipdex-admin/
+install -d -m 700 \
+  ~/.local/share/flipdex-admin \
+  ~/.local/share/flipdex-admin/data \
+  ~/.local/share/flipdex-admin/server \
+  ~/.local/share/flipdex-admin/website
+install -m 644 \
+  server/admin.py \
+  server/dashboard.py \
+  server/receiver.py \
+  server/management.py \
+  server/billing.py \
+  server/maintenance.py \
+  server/releases.py \
+  server/support_import.py \
+  server/ticket_bridge.py \
+  server/requirements.txt \
+  ~/.local/share/flipdex-admin/server/
+install -m 600 \
+  website/index.html \
+  website/aura_devices.webp \
+  ~/.local/share/flipdex-admin/website/
 python3 -m venv ~/.local/share/flipdex-admin/venv
 ~/.local/share/flipdex-admin/venv/bin/pip install -r ~/.local/share/flipdex-admin/server/requirements.txt
 ```
 
-2. Tạo tệp bí mật cục bộ `~/.local/share/flipdex-admin/admin.env` (thay bằng mật khẩu mạnh thực tế, không lưu mật khẩu vào kho mã):
+2. Khởi tạo cả hai CSDL SQLite (`management.sqlite3` và `billing.sqlite3`) bằng `venv/bin/python` (tạo tệp với quyền riêng tư `0600` qua `umask 077`, an toàn khi chạy lại):
 
 ```bash
-install -m 600 /dev/null ~/.local/share/flipdex-admin/admin.env
-cat <<'EOF' > ~/.local/share/flipdex-admin/admin.env
-FLIPDEX_ADMIN_PASSWORD=THAY_BANG_MAT_KHAU_MANH
-EOF
+(
+  umask 077
+  PYTHONPATH=~/.local/share/flipdex-admin/server \
+    ~/.local/share/flipdex-admin/venv/bin/python -c '
+import os, billing, management
+data_dir = os.path.expanduser("~/.local/share/flipdex-admin/data")
+management.initialize(os.path.join(data_dir, "management.sqlite3"))
+billing.initialize(os.path.join(data_dir, "billing.sqlite3"))
+'
+)
 ```
 
-3. Cài đặt các tệp unit vào `~/.config/systemd/user/` và nạp lại cấu hình:
+3. Tạo tệp bí mật cục bộ `~/.local/share/flipdex-admin/admin.env` với `umask 077` và mật khẩu ngẫu nhiên sinh bằng `openssl rand -hex 32` **chỉ khi tệp chưa tồn tại** (không dùng mật khẩu mẫu cứng và tuyệt đối không ghi đè khi cập nhật):
+
+```bash
+if [ ! -e ~/.local/share/flipdex-admin/admin.env ]; then
+  (
+    umask 077
+    printf 'FLIPDEX_ADMIN_PASSWORD=%s\n' "$(openssl rand -hex 32)" > ~/.local/share/flipdex-admin/admin.env
+  )
+fi
+```
+
+4. Cài đặt các tệp unit vào `~/.config/systemd/user/` và nạp lại cấu hình:
 
 ```bash
 install -d -m 755 ~/.config/systemd/user
@@ -65,7 +101,7 @@ install -m 644 \
 systemctl --user daemon-reload
 ```
 
-4. Bật và kiểm tra dịch vụ khi sẵn sàng vận hành:
+5. Bật và kiểm tra dịch vụ khi sẵn sàng vận hành:
 
 ```bash
 systemctl --user enable --now flipdex-admin.service flipdex-site.service flipdex-maintenance.timer
@@ -95,7 +131,7 @@ journalctl --user -u flipdex-admin.service -u flipdex-site.service -u flipdex-ma
 systemctl --user stop flipdex-admin.service flipdex-site.service
 ```
 
-2. Khôi phục thư mục `server/` và `website/` trong `~/.local/share/flipdex-admin/` từ bản mã ổn định trước đó, sau đó khởi động lại:
+2. Khôi phục các tệp runtime `.py` trong `server/` và tài nguyên tĩnh trong `website/` tại `~/.local/share/flipdex-admin/` từ bản mã ổn định trước đó (không ghi đè `admin.env` hay thư mục `data/`), sau đó khởi động lại:
 
 ```bash
 systemctl --user start flipdex-admin.service flipdex-site.service
