@@ -39,29 +39,38 @@ python3 server/management.py --db ./management.sqlite3 init
 
 ## 5. Tham chiếu nhanh lệnh CLI
 
-Lưu ý: `--db` và `--actor` đặt **trước** tên lệnh con (mặc định `--actor owner`).
+Lưu ý: `--db` và `--actor` đặt **trước** tên lệnh con (mặc định `--actor owner`). Các lệnh dưới đây có thể chạy tuần tự trực tiếp trên một CSDL mẫu tạm (`TEMP`):
 
 ```bash
-# Người dùng (Owner)
+# Khởi tạo CSDL mẫu tạm (chạy init trước tiên)
+DB="$(mktemp /tmp/flipdex-mgmt-XXXXXX.sqlite3)"
+python3 server/management.py --db "$DB" init
+
+# Người dùng (Owner): tạo alice (User) và sup1 (Support); dùng tài khoản bob riêng để minh họa đổi vai trò/vô hiệu hóa (không nâng vai trò hay vô hiệu hóa alice)
 python3 server/management.py --db "$DB" --actor owner user-create alice User --idempotency-key k-u1
-python3 server/management.py --db "$DB" --actor owner user-role alice Support
-python3 server/management.py --db "$DB" --actor owner user-status alice inactive
+python3 server/management.py --db "$DB" --actor owner user-create sup1 Support --idempotency-key k-u2
+python3 server/management.py --db "$DB" --actor owner user-create bob Developer --idempotency-key k-u3
+python3 server/management.py --db "$DB" --actor owner user-role bob Finance
+python3 server/management.py --db "$DB" --actor owner user-status bob inactive
 python3 server/management.py --db "$DB" --actor owner user-list
 
-# Bản cài đặt (Owner hoặc User sở hữu)
+# Bản cài đặt (User sở hữu hoặc Owner)
 python3 server/management.py --db "$DB" --actor alice install-register inst-1 --label "Laptop" --version 1.0 --channel stable
 python3 server/management.py --db "$DB" --actor alice install-update inst-1 --version 1.1 --metadata '{"os":"linux"}'
 python3 server/management.py --db "$DB" --actor owner install-update inst-1 --status suspended --channel beta
 python3 server/management.py --db "$DB" --actor owner install-list --owner alice
 
-# Ticket (User tạo/đóng; Support xử lý; Owner xem metadata & giao lại)
-python3 server/management.py --db "$DB" --actor alice ticket-create "Khong dong bo" --installation inst-1 --priority high
-python3 server/management.py --db "$DB" --actor owner ticket-reassign tkt-xxx sup1
-python3 server/management.py --db "$DB" --actor sup1 ticket-status tkt-xxx in_progress
-python3 server/management.py --db "$DB" --actor sup1 ticket-get tkt-xxx
-python3 server/management.py --db "$DB" --actor owner ticket-list --status open
+# Ticket (User tạo với --ticket-id / đóng; Support xử lý; Owner xem metadata & giao lại)
+python3 server/management.py --db "$DB" --actor alice ticket-create "Khong dong bo" --ticket-id tkt-001 --installation inst-1 --priority high
+python3 server/management.py --db "$DB" --actor owner ticket-reassign tkt-001 sup1 --metadata '{"triage":"p1"}'
+python3 server/management.py --db "$DB" --actor sup1 ticket-status tkt-001 in_progress
+python3 server/management.py --db "$DB" --actor sup1 ticket-get tkt-001
+python3 server/management.py --db "$DB" --actor owner ticket-list --status in_progress
 
 # Kiểm toán & Tổng hợp
 python3 server/management.py --db "$DB" --actor owner audit-list --action ticket.reassign --limit 50
 python3 server/management.py --db "$DB" --actor owner summary
+
+# Dọn tệp CSDL mẫu tạm sau khi thử nghiệm
+rm -f "$DB"
 ```
