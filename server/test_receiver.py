@@ -39,7 +39,7 @@ class ReceiverTest(unittest.TestCase):
         for data in [None, dict(REPORT, message="private"), dict(REPORT, sdk=True),
                      dict(REPORT, frames=["other.App.run:1"]), dict(REPORT, kind="unknown")]:
             self.assertEqual(self.send(data), "400")
-        self.assertEqual(self.send(CONTENT_LENGTH="9000"), "413")
+        self.assertEqual(self.send(CONTENT_LENGTH="17000"), "413")
         self.assertEqual(self.send(CONTENT_TYPE="text/plain"), "415")
         self.assertEqual(self.send(REQUEST_METHOD="GET"), "405")
         self.assertEqual(self.send(PATH_INFO="/"), "404")

@@ -59,6 +59,8 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.view.WindowCompat
+import dev.flipdex.reports.Diagnostics
+import dev.flipdex.reports.Step
 import dev.flipdex.desk.DeskController
 import dev.flipdex.desktop.AndroidAppCatalog
 import dev.flipdex.desktop.core.DesktopOsPreset
@@ -72,6 +74,11 @@ import kotlin.math.roundToInt
  * presets have a genuine native wallpaper, desktop icon grid, and right-click context menu.
  */
 class DesktopHomeActivity : ComponentActivity() {
+    override fun onResume() {
+        super.onResume()
+        Diagnostics.record(Step.HOME_RESUMED, display?.displayId ?: -1, DeskController.virtualDisplayId)
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         WindowCompat.setDecorFitsSystemWindows(window, false)
