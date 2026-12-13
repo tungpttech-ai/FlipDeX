@@ -50,6 +50,7 @@ object Reports {
     private fun save(kind: Failure, error: Throwable?): File? {
         if (!enabled) return null
         val details = runCatching { Diagnostics.snapshot(app) }.getOrNull()
+        if (kind == Failure.MANUAL && details == null) return null
         return queue?.save(kind, error, BuildConfig.VERSION_CODE, Build.VERSION.SDK_INT, details)
     }
 
