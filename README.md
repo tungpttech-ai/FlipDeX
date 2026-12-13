@@ -62,14 +62,13 @@ Bật Shizuku, cấp quyền cho FlipDeX và cho phép hiển thị trên ứng 
 Xem [hướng dẫn triển khai máy chủ và cấu hình APK](server/README.md). Khi đã cấu hình máy chủ, người dùng có thể bật **Cài đặt → Tùy chọn → Tự động gửi báo cáo lỗi**. Mặc định tắt.
 
 ## Yêu cầu & Cài đặt
-1. Cài đặt và khởi chạy [Shizuku](https://github.com/RikkaApps/Shizuku).
-2. Build & cài đặt APK:
-   ```bash
-   ./gradlew :app:assembleDebug
-   adb install -r app/build/outputs/apk/debug/app-debug.apk
-   ```
-3. Cấp quyền **Shizuku** và bật **Dịch vụ Trợ năng (Accessibility)** cho **FlipDeX**.
-   *(Nếu cài qua ADB trên Android 15/16, chạy thêm: `adb shell appops set dev.flipdex ACCESS_RESTRICTED_SETTINGS allow`)*
+1. Cài đặt và khởi chạy [Shizuku](https://github.com/RikkaApps/Shizuku) trên thiết bị.
+2. Cài đặt APK **FlipDeX** (hoặc build cục bộ bằng `./gradlew :app:assembleDebug`).
+3. Mở **FlipDeX** và làm theo hướng dẫn từng bước trong thẻ **Trạng thái hệ thống**:
+   - **Bước 1 — Shizuku:** Khởi chạy Shizuku và chạm **Cấp quyền Shizuku** cho FlipDeX.
+   - **Bước 2 — Quyền hiển thị:** Chỉ cần bật **một trong hai**: **Hiển thị trên ứng dụng khác** *(khuyên dùng)* **hoặc** **Trợ năng FlipDeX**. Không cần bật cả hai.
+   - **Bước 3 — Màn hình ngoài:** Cắm cáp **HDMI / USB-C** tới màn hình ngoài và chạm **Quét lại** nếu chưa tự nhận.
+4. Nếu phiên trước bị gián đoạn và còn thiết lập hệ thống chưa hoàn tác, thẻ **Trạng thái hệ thống** sẽ hiển thị trạng thái lỗi và nút **Thử khôi phục lại** khi DeX đang tắt.
 
 ## Ghi nhận
 Lấy cảm hứng từ lõi hiển thị `desk` trên Z Flip 5 của dự án mã nguồn mở [OpenCover](https://github.com/Shmubbier/OpenCover).
