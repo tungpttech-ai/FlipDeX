@@ -1,0 +1,21 @@
+[Unit]
+Description=FlipDeX internal static site server (localhost only)
+After=network.target
+
+[Service]
+Type=simple
+WorkingDirectory=%h/.local/share/flipdex-admin
+ExecStart=%h/.local/share/flipdex-admin/venv/bin/python -m http.server 18789 --bind 127.0.0.1 --directory website
+Restart=on-failure
+RestartSec=5
+TimeoutStopSec=15
+UMask=0077
+NoNewPrivileges=yes
+RestrictAddressFamilies=AF_INET AF_UNIX
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+SystemCallArchitectures=native
+
+[Install]
+WantedBy=default.target

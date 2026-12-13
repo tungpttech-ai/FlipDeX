@@ -1,0 +1,11 @@
+[Unit]
+Description=Daily timer for FlipDeX error report retention pruning
+
+[Timer]
+OnCalendar=daily
+RandomizedDelaySec=15m
+Persistent=true
+Unit=flipdex-maintenance.service
+
+[Install]
+WantedBy=timers.target
