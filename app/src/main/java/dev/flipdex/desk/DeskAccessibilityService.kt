@@ -1,5 +1,8 @@
 package dev.flipdex.desk
 
+import dev.flipdex.reports.Diagnostics
+import dev.flipdex.reports.Step
+
 import android.accessibilityservice.AccessibilityService
 import android.hardware.display.DisplayManager
 import android.hardware.input.InputManager
@@ -44,9 +47,20 @@ internal class DeskDevices(private val host: android.app.Service) {
     private var im: InputManager? = null
 
     private val displayListener = object : DisplayManager.DisplayListener {
-        override fun onDisplayAdded(displayId: Int) = DeskController.onDisplaysChanged(host)
-        override fun onDisplayRemoved(displayId: Int) = DeskController.onDisplaysChanged(host)
-        override fun onDisplayChanged(displayId: Int) = DeskController.onDisplaysChanged(host)
+        override fun onDisplayAdded(displayId: Int) {
+            Diagnostics.record(Step.ADDED, displayId, dm?.getDisplay(displayId)?.state ?: -1)
+            Diagnostics.checkSoon()
+            DeskController.onDisplaysChanged(host)
+        }
+        override fun onDisplayRemoved(displayId: Int) {
+            Diagnostics.record(Step.REMOVED, displayId, dm?.getDisplay(displayId)?.state ?: -1)
+            Diagnostics.checkSoon()
+            DeskController.onDisplaysChanged(host)
+        }
+        override fun onDisplayChanged(displayId: Int) {
+            Diagnostics.record(Step.CHANGED, displayId, dm?.getDisplay(displayId)?.state ?: -1)
+            DeskController.onDisplaysChanged(host)
+        }
     }
 
     private val inputListener = object : InputManager.InputDeviceListener {
