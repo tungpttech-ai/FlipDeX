@@ -18,6 +18,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.outlined.*
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -52,6 +53,7 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.DialogProperties
 import androidx.lifecycle.LifecycleOwner
 import dev.flipdex.BuildConfig
 import dev.flipdex.reports.Reports
@@ -168,6 +170,8 @@ private fun FlipDeXScreen(
     }
 
     var page by rememberSaveable { mutableStateOf(Page.Home) }
+    var reportStateTick by remember { mutableIntStateOf(0) }
+    var showReportDisclosure by remember { mutableStateOf(Reports.needsDisclosure) }
     BackHandler(page != Page.Home) { page = Page.Home }
     val ready = isReadinessSatisfied(state)
     val showReadinessAtTop = (!ready && !state.running) || (!state.running && resolveRecoveryGuidance(state)?.isError == true)
@@ -596,7 +600,7 @@ private fun FlipDeXScreen(
                     Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Text("Tùy chọn", fontWeight = FontWeight.SemiBold, fontSize = 16.sp, color = Color.White)
                         if (Reports.available) {
-                            ReportingToggle()
+                            ReportingToggle(refreshKey = reportStateTick)
                         }
 
                         ToggleRow(
@@ -675,6 +679,14 @@ private fun FlipDeXScreen(
             AuraTab(Icons.Outlined.Apps, "Ứng dụng", false, state.shizukuAllowed, onOpenMultiScreenApps)
             AuraTab(Icons.Outlined.Tune, "Cài đặt", page != Page.Home) { page = Page.Settings }
         }
+    }
+    if (showReportDisclosure && Reports.available) {
+        ReportDisclosureDialog(
+            onResolved = {
+                showReportDisclosure = Reports.needsDisclosure
+                reportStateTick++
+            }
+        )
     }
 }
 
@@ -777,15 +789,138 @@ private fun CoverPowerRow(state: DeskState, onChange: (Boolean) -> Unit) {
 }
 
 @Composable
-private fun ReportingToggle() {
+private fun ReportDisclosureDialog(onResolved: () -> Unit) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var saving by remember { mutableStateOf(false) }
+    var pendingCount by remember { mutableIntStateOf(0) }
+    val host = remember { runCatching { java.net.URI(BuildConfig.REPORT_URL).host }.getOrNull().orEmpty() }
+    LaunchedEffect(Unit) {
+        pendingCount = withContext(Dispatchers.IO) { Reports.pendingCount() }
+    }
+    AlertDialog(
+        onDismissRequest = {},
+        properties = DialogProperties(dismissOnBackPress = false, dismissOnClickOutside = false),
+        containerColor = Panel,
+        titleContentColor = Color.White,
+        textContentColor = Muted,
+        title = {
+            Text(
+                "Thông báo gửi báo cáo chẩn đoán",
+                color = Color.White,
+                fontWeight = FontWeight.SemiBold,
+                fontSize = 17.sp
+            )
+        },
+        text = {
+            Column(
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Text(
+                    "Bản FlipDeX ${BuildConfig.VERSION_NAME} được cấu hình sẵn tính năng tự động gửi báo cáo lỗi và chẩn đoán màn hình tới $host. Ứng dụng chưa gửi bất kỳ chẩn đoán mới nào cho tới khi bạn chọn bên dưới.",
+                    color = Color.White,
+                    fontSize = 13.sp,
+                    lineHeight = 18.sp
+                )
+                Text(
+                    "Dữ liệu thực tế gửi đi: loại lỗi, dấu vết hàm nội bộ dev.flipdex.*, phiên bản ứng dụng và Android, mẫu máy, cấu hình FlipDeX, thông số màn hình và diễn biến kết nối màn hình trong tối đa 10 phút gần nhất (kể cả khi DeX không bị văng). Không gửi nội dung màn hình, phím gõ hay Logcat tùy ý.",
+                    color = Muted,
+                    fontSize = 12.sp,
+                    lineHeight = 17.sp
+                )
+                Text(
+                    "Lưu trữ trên máy: giữ tối đa 20 báo cáo ngoại tuyến chờ có mạng, tự xóa khỏi máy ngay sau khi gửi xong. Nếu bạn tắt, toàn bộ báo cáo chưa gửi sẽ bị xóa ngay lập tức. Bạn có thể thay đổi bất cứ lúc nào trong Cài đặt.",
+                    color = Muted,
+                    fontSize = 12.sp,
+                    lineHeight = 17.sp
+                )
+                if (pendingCount > 0) {
+                    Text(
+                        "Hiện có $pendingCount báo cáo ngoại tuyến đang chờ trên máy từ trước.",
+                        color = Lavender,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Medium
+                    )
+                }
+            }
+        },
+        confirmButton = {
+            Button(
+                enabled = !saving,
+                onClick = {
+                    saving = true
+                    scope.launch {
+                        val saved = withContext(Dispatchers.IO) { Reports.acknowledgeDisclosure(true) }
+                        saving = false
+                        if (saved) {
+                            onResolved()
+                        } else {
+                            android.widget.Toast.makeText(
+                                context,
+                                "Không thể lưu tùy chọn báo cáo lỗi",
+                                android.widget.Toast.LENGTH_SHORT
+                            ).show()
+                        }
+                    }
+                }
+            ) {
+                Text("Tiếp tục bật")
+            }
+        },
+        dismissButton = {
+            OutlinedButton(
+                enabled = !saving,
+                onClick = {
+                    saving = true
+                    scope.launch {
+                        val saved = withContext(Dispatchers.IO) { Reports.acknowledgeDisclosure(false) }
+                        saving = false
+                        if (saved) {
+                            onResolved()
+                        } else {
+                            android.widget.Toast.makeText(
+                                context,
+                                "Không thể lưu tùy chọn báo cáo lỗi",
+                                android.widget.Toast.LENGTH_SHORT
+                            ).show()
+                        }
+                    }
+                }
+            ) {
+                Text("Tắt báo cáo")
+            }
+        }
+    )
+}
+
+@Composable
+private fun ReportingToggle(refreshKey: Int) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var reporting by remember { mutableStateOf(Reports.enabled) }
+    var needsDisclosure by remember { mutableStateOf(Reports.needsDisclosure) }
+    var pendingCount by remember { mutableIntStateOf(0) }
     var saving by remember { mutableStateOf(false) }
-    val host = remember { java.net.URI(BuildConfig.REPORT_URL).host }
+    val host = remember { runCatching { java.net.URI(BuildConfig.REPORT_URL).host }.getOrNull().orEmpty() }
+    LaunchedEffect(refreshKey) {
+        reporting = Reports.enabled
+        needsDisclosure = Reports.needsDisclosure
+        pendingCount = withContext(Dispatchers.IO) { Reports.pendingCount() }
+    }
+    val statusText = when {
+        needsDisclosure -> "Trạng thái chẩn đoán: Tạm dừng chờ xác nhận thông báo (chưa gửi)."
+        reporting -> "Trạng thái chẩn đoán: Đang bật · Tự động gửi tới $host."
+        else -> "Trạng thái chẩn đoán: Đã tắt · Không thu thập hoặc gửi báo cáo."
+    }
+    val pendingText = when {
+        pendingCount > 0 && needsDisclosure -> "Hàng đợi ngoại tuyến: $pendingCount báo cáo đang giữ trên máy (chưa gửi cho đến khi xác nhận)."
+        pendingCount > 0 -> "Hàng đợi ngoại tuyến: $pendingCount báo cáo chưa gửi (tối đa 20, tự gửi khi có mạng)."
+        else -> "Hàng đợi ngoại tuyến: 0 báo cáo chưa gửi."
+    }
     ToggleRow(
         title = "Tự động gửi báo cáo lỗi",
-        subtitle = "Gửi lỗi, cấu hình FlipDeX, mẫu máy, phiên bản Android và diễn biến kết nối màn hình tới $host kể cả khi DeX không bị văng. Không gửi nội dung màn hình hay phím gõ. Tắt để xóa báo cáo chưa gửi.",
+        subtitle = "Gửi loại lỗi, dấu vết hàm dev.flipdex.*, cấu hình FlipDeX, mẫu máy, phiên bản Android, thông số và diễn biến kết nối màn hình (tối đa 10 phút gần nhất) tới $host kể cả khi DeX không bị văng. Không gửi nội dung màn hình, phím gõ hay Logcat tùy ý. Lưu ngoại tuyến tối đa 20 báo cáo trên máy, tự xóa sau khi gửi xong; tắt sẽ xóa ngay báo cáo chưa gửi.",
         checked = reporting,
         enabled = !saving,
         onCheckedChange = { value ->
@@ -793,6 +928,8 @@ private fun ReportingToggle() {
             scope.launch {
                 val saved = withContext(Dispatchers.IO) { Reports.setEnabled(value) }
                 reporting = Reports.enabled
+                needsDisclosure = Reports.needsDisclosure
+                pendingCount = withContext(Dispatchers.IO) { Reports.pendingCount() }
                 saving = false
                 if (!saved) {
                     android.widget.Toast.makeText(context, "Không thể lưu tùy chọn báo cáo lỗi", android.widget.Toast.LENGTH_SHORT).show()
@@ -800,12 +937,15 @@ private fun ReportingToggle() {
             }
         }
     )
-    if (reporting) {
+    Text(statusText, color = Color.White, fontSize = 12.sp)
+    Text(pendingText, color = Muted, fontSize = 12.sp)
+    if (reporting && !needsDisclosure) {
         var result by remember { mutableStateOf("") }
         OutlinedButton(enabled = !saving, onClick = {
             saving = true
             scope.launch {
                 val code = withContext(Dispatchers.IO) { Reports.manual() }
+                pendingCount = withContext(Dispatchers.IO) { Reports.pendingCount() }
                 result = if (code != null) "Đã xếp hàng gửi. Mã báo cáo $code" else "Không thể lưu báo cáo"
                 saving = false
             }
