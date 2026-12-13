@@ -184,9 +184,9 @@ object DeskController {
     private fun desktopHomeComponent(ctx: Context): String =
         ComponentName(ctx.packageName, DesktopHomeActivity::class.java.name).flattenToShortString()
 
-    var virtualDisplayId: Int = -1
+    @Volatile var virtualDisplayId: Int = -1
         private set
-    var monitorId: Int = -1
+    @Volatile var monitorId: Int = -1
         private set
 
     private var deskW = 1920

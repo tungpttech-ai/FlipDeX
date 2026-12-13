@@ -2,7 +2,32 @@
 
 API chỉ nhận `POST /v1/reports` qua HTTPS. Không có API đọc công khai. Dịch vụ Python dùng Waitress trên 127.0.0.1 cổng 18787 và lưu SQLite. Nginx xử lý TLS và giới hạn mỗi IP ở 10 yêu cầu/phút với mức vượt tức thời 20 yêu cầu. Đây là điểm nhận công khai, có thể có báo cáo giả. Không dựa vào số báo cáo để đếm người dùng.
 
-## Cài trên Linux
+## Máy chủ Cloudflare đang dùng
+
+Ứng dụng lấy URL mặc định từ `gradle.properties`. Cloudflare nhận HTTPS ở `https://flipdex-logs.ttech.io.vn/v1/reports`, tunnel riêng `flipdex-reports` chuyển HTTP đến 127.0.0.1 cổng 18787. Máy Fedora phải chạy và có Internet. Cấu hình này dùng Waitress trực tiếp, không qua Nginx. Giới hạn tại API là 16 KiB và 60 yêu cầu/phút mỗi IP. Cloudflare xử lý lưu lượng và IP. Bộ giới hạn trên máy lưu IP tạm trong RAM, SQLite không lưu IP. Không chia sẻ thông tin xác thực tunnel.
+
+Hai dịch vụ systemd của người dùng tự chạy khi máy khởi động. Xem tình trạng và cập nhật mã từ thư mục gốc dự án bằng
+
+```bash
+systemctl --user status flipdex-reports flipdex-tunnel
+python3 -m unittest discover -s server
+install -m 600 server/receiver.py ~/.local/share/flipdex-reports/receiver.py
+systemctl --user restart flipdex-reports
+```
+
+### Chẩn đoán màn hình đen
+
+1. Bật **Cài đặt → Tùy chọn → Tự động gửi báo cáo lỗi** trước khi cắm cáp. Ứng dụng lên lịch lấy mẫu khoảng 5 giây sau khi bắt đầu DeX hoặc thêm/bớt màn hình, kể cả khi không có ngoại lệ.
+2. Khi lỗi còn xảy ra, giữ nguyên cáp và chế độ gập. Nhấn **Gửi chẩn đoán màn hình** và ghi lại mã 8 ký tự. Mã này xác nhận báo cáo đã vào hàng đợi, không đảm bảo máy chủ đã nhận.
+3. Từ thư mục gốc trên máy Fedora, chạy `python3 server/lookup.py 1234abcd` với mã thực. Truy vấn chỉ đọc tệp `~/.local/share/flipdex-reports/reports.sqlite3`. So sánh với một báo cáo khi hoạt động bình thường.
+
+Báo cáo gồm mẫu máy, cài đặt DeX, màn phụ, ba màn hình, giao diện, DPI, độ phân giải, bàn phím, bàn rê (độ nhạy nhân 100), quyền dịch vụ, danh sách tối đa 12 màn hình và 32 sự kiện gần nhất trong 10 phút. Không gửi tên màn hình, ứng dụng được ghim, ảnh hay phím gõ. Các ID chỉ có ý nghĩa trong phiên Android hiện tại.
+
+- `selected` là ID thuật toán sẽ chọn tại thời điểm lấy mẫu. `monitor` là đích khi khởi động. `window` là màn hình thực của SurfaceView ở callback gần nhất. `virtual` là màn hình ảo do Shizuku tạo. Giá trị -1 nghĩa là chưa có. Trên Flip5, 0 và 1 thường là màn chính và màn phụ.
+- Kiểm tra `surfaceValid`, kích thước bề mặt, trạng thái nguồn (1 tắt, 2 bật), cờ `presentation` và `own`. Bề mặt hợp lệ không chứng minh có hình trên HDMI.
+- Mỗi sự kiện gồm tên, số mili giây trước khi lấy mẫu và hai số. ADDED/REMOVED/CHANGED/SELECTED ghi ID và trạng thái. SURFACE ghi ID cửa sổ và đích. RESIZED ghi chiều rộng và cao. VIRTUAL ghi ID và DPI. HOME_REQUEST ghi đích và kết quả (1 thành công). HOME_RESUMED ghi màn thực của DesktopHome và màn ảo dự kiến. Đối chiếu theo thứ tự vì có thể đã rút cáp hoặc dừng DeX sau lỗi.
+
+## Phương án cài riêng với Nginx trên Linux
 
 Dùng Python 3.11+, venv, systemd, SQLite CLI và Nginx. Trỏ tên miền về máy chủ và chuẩn bị chứng chỉ TLS. Từ thư mục `server/` trên máy chủ, chạy
 
