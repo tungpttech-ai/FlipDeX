@@ -97,17 +97,12 @@ data class DeskState(
     val overlayAllowed: Boolean = false,
     val shizukuRunning: Boolean = false,
     val shizukuAllowed: Boolean = false,
+    val recovery: SessionRecoveryState = SessionRecoveryState(),
 )
 
 object DeskController {
     private const val TAG = "FlipDeX"
     private const val HELPER_VERSION = 28
-    private val FORCE_KEYS = listOf(
-        "enable_freeform_support",
-        "force_resizable_activities",
-        "force_desktop_mode_on_external_displays",
-        "enable_non_resizable_multi_window"
-    )
 
     private val main = Handler(Looper.getMainLooper())
     private val shellLock = Any()
@@ -123,8 +118,15 @@ object DeskController {
     private val _state = MutableStateFlow(DeskState())
     val state: StateFlow<DeskState> = _state.asStateFlow()
 
+    private val _recoveryState = MutableStateFlow(SessionRecoveryState())
+    val recoveryState: StateFlow<SessionRecoveryState> = _recoveryState.asStateFlow()
+
     private val _shellState = MutableStateFlow(DesktopShellState())
     val shellState: StateFlow<DesktopShellState> = _shellState.asStateFlow()
+
+    private val recoveryLock = Any()
+    @Volatile private var recoveryCoordinator: DeskRecoveryCoordinator? = null
+    private val pendingBindFailures = ArrayDeque<() -> Unit>()
 
     private var service: Service? = null
     private var helper: IDesk? = null
@@ -192,8 +194,6 @@ object DeskController {
     private var monW = 1920
     private var monH = 1080
     @Volatile private var locked = false
-    private var innerDpiChanged = false
-    private var forcedDesktopSet = false
 
     private val cursorListener = object : IDeskCursor.Stub() {
         override fun moved(x: Float, y: Float, down: Boolean) {
@@ -235,18 +235,99 @@ object DeskController {
     private val connection = object : ServiceConnection {
         override fun onServiceConnected(name: ComponentName?, binder: IBinder?) {
             helper = IDesk.Stub.asInterface(binder)
+            pendingBindFailures.clear()
             val queued = pending.toList()
             pending.clear()
             queued.forEach { it() }
+            val coord = recoveryCoordinator
+            val svc = service
+            if (queued.isEmpty() && !isRunning && coord != null && coord.state.value.hasPendingRecovery) {
+                val unbindAfter = svc == null || shouldUnbindWhenIdle(svc)
+                coord.recoverPendingIfIdle(unbindAfter = unbindAfter)
+            }
         }
 
         override fun onServiceDisconnected(name: ComponentName?) {
             helper = null
+            recoveryCoordinator?.onHelperDisconnected()
         }
     }
 
     val isRunning: Boolean
         get() = surfaceView != null
+
+    private fun ensureRecovery(ctx: Context): DeskRecoveryCoordinator {
+        recoveryCoordinator?.let { return it }
+        return synchronized(recoveryLock) {
+            recoveryCoordinator ?: DeskRecoveryCoordinator(
+                store = FileSessionRecoveryStore(java.io.File(ctx.applicationContext.noBackupFilesDir, "session_recovery")),
+                shell = ::execRecoveryShell,
+                mainScheduler = AndroidRecoveryMainScheduler(main),
+                onUnbindHelper = ::unbindHelperImmediate,
+                onStateChanged = ::onRecoveryStateChanged,
+            ).also { recoveryCoordinator = it }
+        }
+    }
+
+    private fun onRecoveryStateChanged(newState: SessionRecoveryState) {
+        _recoveryState.value = newState
+        main.post {
+            _state.value = _state.value.copy(recovery = newState)
+        }
+    }
+
+    private fun shouldUnbindWhenIdle(ctx: Context): Boolean =
+        coverOverlay == null || DeskPrefs(ctx).coverMode == CoverMode.OFF
+
+    private fun execRecoveryShell(command: String): ShellExecResult {
+        if (!ShizukuShell.allowed()) return ShellExecResult.PermissionDenied
+        val remote = helper ?: return ShellExecResult.Unavailable
+        if (!remote.asBinder().isBinderAlive) return ShellExecResult.Unavailable
+        return try {
+            ShellExecResult.Output(remote.execShell(command))
+        } catch (_: android.os.DeadObjectException) {
+            ShellExecResult.Unavailable
+        } catch (_: android.os.RemoteException) {
+            ShellExecResult.Unavailable
+        } catch (_: SecurityException) {
+            ShellExecResult.PermissionDenied
+        } catch (_: Throwable) {
+            ShellExecResult.Error
+        }
+    }
+
+    fun retrySessionRecovery(
+        ctx: Context? = null,
+        onComplete: ((SessionRecoveryState) -> Unit)? = null,
+    ): Boolean {
+        if (isRunning) return false
+        val appCtx = (ctx ?: service)?.applicationContext
+        val coord = appCtx?.let { ensureRecovery(it) } ?: recoveryCoordinator ?: return false
+        val inspected = coord.refreshFromStore()
+        if (!inspected.hasPendingRecovery || !inspected.canRetry) {
+            onComplete?.invoke(inspected)
+            return false
+        }
+        if (!ShizukuShell.allowed()) {
+            coord.onPermissionLost()
+            onComplete?.invoke(coord.state.value)
+            return false
+        }
+        val unbindAfter = appCtx == null || shouldUnbindWhenIdle(appCtx)
+        val alive = helper?.takeIf { it.asBinder().isBinderAlive }
+        if (alive != null) {
+            return coord.recoverPendingIfIdle(unbindAfter = unbindAfter, onComplete = onComplete)
+        }
+        helper = null
+        pendingBindFailures.addLast {
+            coord.onHelperDisconnected()
+            onComplete?.invoke(coord.state.value)
+        }
+        withHelper {
+            coord.recoverPendingIfIdle(unbindAfter = unbindAfter, onComplete = onComplete)
+        }
+        return true
+    }
 
     fun attach(svc: Service) {
         if (service !== svc) {
@@ -256,16 +337,32 @@ object DeskController {
         service = svc
         coverOverlay?.stop()
         coverOverlay = CoverOverlay(svc)
+        val coord = ensureRecovery(svc)
+        val recovery = coord.refreshFromStore()
         refreshState(svc)
         onDisplaysChanged(svc)
+        if (!isRunning && recovery.hasPendingRecovery && recovery.canRetry && ShizukuShell.allowed()) {
+            val unbindAfter = shouldUnbindWhenIdle(svc)
+            withHelper {
+                if (!isRunning) coord.recoverPendingIfIdle(unbindAfter = unbindAfter)
+            }
+        }
     }
 
     fun detach(svc: Service) {
         if (service !== svc) return
         coverOverlay?.stop()
         coverOverlay = null
-        stop(manual = false)
-        disconnectHelper()
+        if (isRunning) {
+            stopInternal(manual = false, forceUnbind = true)
+        } else {
+            val coord = recoveryCoordinator
+            if (coord != null) {
+                coord.detachAndUnbind()
+            } else {
+                unbindHelperImmediate()
+            }
+        }
         service = null
         _state.value = _state.value.copy(accessibilityReady = false)
     }
@@ -297,6 +394,16 @@ object DeskController {
         val cover = dm.getDisplay(COVER_DISPLAY_ID)
         val coverActive = cover?.state == Display.STATE_ON
         val innerActive = dm.getDisplay(Display.DEFAULT_DISPLAY)?.state == Display.STATE_ON
+        val coord = ensureRecovery(ctx)
+        val currentRecovery = coord.state.value
+        val recovery = if (!coord.isSessionActive &&
+            currentRecovery.status != RecoveryStatus.APPLYING &&
+            currentRecovery.status != RecoveryStatus.RECOVERING
+        ) {
+            coord.refreshFromStore()
+        } else {
+            currentRecovery
+        }
         _state.value = _state.value.copy(
             running = isRunning,
             monitorId = mon?.displayId ?: -1,
@@ -314,6 +421,7 @@ object DeskController {
             overlayAllowed = android.provider.Settings.canDrawOverlays(ctx),
             shizukuRunning = ShizukuShell.running(),
             shizukuAllowed = ShizukuShell.allowed(),
+            recovery = recovery,
         )
     }
 
@@ -420,6 +528,7 @@ object DeskController {
             wm.addView(frame, lp)
             surfaceView = sv
             rootView = frame
+            ensureRecovery(svc).advanceGeneration()
 
             val arrow = ImageView(wctx)
             val cursorLp = WindowManager.LayoutParams(
@@ -464,15 +573,21 @@ object DeskController {
     }
 
     private fun withHelper(block: () -> Unit) {
-        if (helper != null) {
+        recoveryCoordinator?.advanceGeneration()
+        val alive = helper?.takeIf { it.asBinder().isBinderAlive }
+        if (alive != null) {
             block()
             return
         }
+        helper = null
         pending.addLast(block)
         if (pending.size > 1) return
         runCatching { Shizuku.bindUserService(userServiceArgs, connection) }
             .onFailure {
                 pending.clear()
+                val failures = pendingBindFailures.toList()
+                pendingBindFailures.clear()
+                failures.forEach { cb -> cb() }
                 Reports.capture(Failure.SHIZUKU_BIND, it)
                 Log.e(TAG, "Failed to bind DeskService", it)
                 _state.value = _state.value.copy(statusMessage = "Lỗi kết nối Shizuku UserService: ${it.message}")
@@ -482,7 +597,11 @@ object DeskController {
     private fun createVirtualDesk(ctx: Context, surface: Surface, w: Int, h: Int, dpi: Int) {
         resetDesktopWindows()
         val prefs = DeskPrefs(ctx)
-        applyDesktopSession(prefs, dpi, on = true)
+        ensureRecovery(ctx).startSession(
+            forceDesktop = prefs.forceDesktop,
+            matchInnerDpi = prefs.matchInnerDpi,
+            innerDpi = dpi,
+        )
 
         val useNativeShell = prefs.nativeDesktopShell && prefs.osPreset != DesktopOsPreset.DEFAULT
         val creation = runCatching {
@@ -589,30 +708,6 @@ object DeskController {
         }
     }
 
-    private fun applyDesktopSession(prefs: DeskPrefs, dpi: Int, on: Boolean) {
-        if (on) {
-            if (prefs.forceDesktop) {
-                val cmd = FORCE_KEYS.joinToString("; ") { "settings put global $it 1" }
-                runShellAsync(cmd)
-                forcedDesktopSet = true
-            }
-            if (prefs.matchInnerDpi) {
-                runShellAsync("wm density $dpi -d ${Display.DEFAULT_DISPLAY}")
-                innerDpiChanged = true
-            }
-        } else {
-            if (innerDpiChanged) {
-                runShellAsync("wm density reset -d ${Display.DEFAULT_DISPLAY}")
-                innerDpiChanged = false
-            }
-            if (forcedDesktopSet) {
-                val cmd = FORCE_KEYS.joinToString("; ") { "settings delete global $it" }
-                runShellAsync(cmd)
-                forcedDesktopSet = false
-            }
-        }
-    }
-
     /**
      * Enables/disables true 3-Screen Mode on Galaxy Z Flip 5 using Android DeviceState 4 (CONCURRENT_INNER_DEFAULT),
      * keeping Inner Screen (display 0) + Cover Screen (display 1) + External DeX Monitor all active simultaneously.
@@ -696,12 +791,23 @@ object DeskController {
     }
 
     fun stop(manual: Boolean = true) {
-        val sv = surfaceView ?: return
+        stopInternal(manual = manual, forceUnbind = false)
+    }
+
+    private fun stopInternal(manual: Boolean, forceUnbind: Boolean) {
+        val sv = surfaceView
+        if (sv == null) {
+            if (forceUnbind) {
+                recoveryCoordinator?.detachAndUnbind() ?: unbindHelperImmediate()
+            }
+            return
+        }
         if (manual) stoppedMonitor = monitorId
         pending.clear()
         val ctx = sv.context
+        val appCtx = ctx.applicationContext
         val prefs = DeskPrefs(ctx)
-        applyDesktopSession(prefs, prefs.dpi, on = false)
+        val shouldUnbind = forceUnbind || shouldUnbindWhenIdle(ctx)
         if (prefs.threeScreenMode) {
             runCatching { helper?.execShell("pkill -f '[f]lipdex-3screen-watch' 2>/dev/null; cmd device_state state reset") }
         }
@@ -723,7 +829,7 @@ object DeskController {
         monitorId = -1
         locked = false
 
-        if (coverOverlay == null || prefs.coverMode == CoverMode.OFF) disconnectHelper()
+        ensureRecovery(appCtx).stopSession(unbindAfter = shouldUnbind)
 
         _state.value = _state.value.copy(
             running = false,
@@ -732,7 +838,8 @@ object DeskController {
             threeScreenActive = false,
             coverBusy = false,
             coverError = null,
-            statusMessage = "Đã tắt FlipDeX"
+            statusMessage = "Đã tắt FlipDeX",
+            recovery = _recoveryState.value,
         )
         service?.let { refreshState(it) }
         if (manual && !prefs.keepService) (service as? DeskOverlayService)?.stopSelf()
@@ -846,9 +953,15 @@ object DeskController {
         }
     }
 
-    fun resetInnerDpi() {
-        runShellAsync("wm density reset -d ${Display.DEFAULT_DISPLAY}")
-        innerDpiChanged = false
+    fun resetInnerDpi(ctx: Context? = null) {
+        val appCtx = (ctx ?: service)?.applicationContext
+        val coord = appCtx?.let { ensureRecovery(it) } ?: recoveryCoordinator ?: return
+        val alive = helper?.takeIf { it.asBinder().isBinderAlive }
+        if (alive != null || !ShizukuShell.allowed()) {
+            coord.resetInnerDpi()
+        } else {
+            withHelper { coord.resetInnerDpi() }
+        }
     }
 
     fun launchAppOnDisplay(ctx: Context, packageName: String, targetDisplayId: Int, freeform: Boolean = false) {
@@ -934,8 +1047,18 @@ object DeskController {
     }
 
     private fun disconnectHelper() {
+        val coord = recoveryCoordinator
+        if (coord != null) {
+            coord.detachAndUnbind()
+        } else {
+            unbindHelperImmediate()
+        }
+    }
+
+    private fun unbindHelperImmediate() {
         val bound = helper != null || pending.isNotEmpty()
         pending.clear()
+        pendingBindFailures.clear()
         if (bound) runCatching { Shizuku.unbindUserService(userServiceArgs, connection, true) }
         helper = null
     }
