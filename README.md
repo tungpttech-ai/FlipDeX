@@ -57,6 +57,10 @@ Bật Shizuku, cấp quyền cho FlipDeX và cho phép hiển thị trên ứng 
 - Chạm biểu tượng màn hình để thu gọn hoặc mở rộng. Kéo biểu tượng lên xuống để di chuyển thanh.
 - Có thể dùng thanh khi chưa cắm HDMI. Touchpad cần phiên DeX đang chạy để điều khiển con trỏ. Bật **Tự mở launcher toàn màn hình** nếu muốn tự mở danh sách ứng dụng khi về trang chủ.
 
+## Báo cáo lỗi tự động
+
+Xem [hướng dẫn triển khai máy chủ và cấu hình APK](server/README.md). Từ 0.2.2, bản cài mới có máy chủ đã cấu hình mặc định gửi lỗi, cấu hình FlipDeX và thông tin kết nối màn hình. Tắt ở **Cài đặt → Tùy chọn → Tự động gửi báo cáo lỗi** để xóa hàng đợi và ngừng gửi. Khi nâng cấp, ứng dụng giữ trạng thái cũ.
+
 ## Yêu cầu & Cài đặt
 1. Cài đặt và khởi chạy [Shizuku](https://github.com/RikkaApps/Shizuku).
 2. Build & cài đặt APK:

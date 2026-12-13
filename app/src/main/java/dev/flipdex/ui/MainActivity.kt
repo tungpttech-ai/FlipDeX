@@ -52,6 +52,8 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import dev.flipdex.BuildConfig
+import dev.flipdex.reports.Reports
 import dev.flipdex.R
 import dev.flipdex.desk.DeskController
 import dev.flipdex.desk.DeskOverlayService
@@ -64,6 +66,10 @@ import dev.flipdex.desktop.core.DesktopOsPreset
 import dev.flipdex.desktop.core.ShellPanel
 import dev.flipdex.shizuku.ShizukuShell
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import androidx.compose.runtime.rememberCoroutineScope
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -549,6 +555,9 @@ private fun FlipDeXScreen(
                 ) {
                     Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Text("Tùy chọn", fontWeight = FontWeight.SemiBold, fontSize = 16.sp, color = Color.White)
+                        if (Reports.available) {
+                            ReportingToggle()
+                        }
 
                         ToggleRow(
                             title = "Bàn phím ngoài cho DeX",
@@ -770,6 +779,44 @@ private fun CoverPowerRow(state: DeskState, onChange: (Boolean) -> Unit) {
         enabled = state.virtualDisplayId >= 0 && state.shizukuAllowed && state.coverAvailable && !state.coverBusy,
         onCheckedChange = onChange
     )
+}
+
+@Composable
+private fun ReportingToggle() {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var reporting by remember { mutableStateOf(Reports.enabled) }
+    var saving by remember { mutableStateOf(false) }
+    val host = remember { java.net.URI(BuildConfig.REPORT_URL).host }
+    ToggleRow(
+        title = "Tự động gửi báo cáo lỗi",
+        subtitle = "Gửi lỗi, cấu hình FlipDeX, mẫu máy, phiên bản Android và diễn biến kết nối màn hình tới $host kể cả khi DeX không bị văng. Không gửi nội dung màn hình hay phím gõ. Tắt để xóa báo cáo chưa gửi.",
+        checked = reporting,
+        enabled = !saving,
+        onCheckedChange = { value ->
+            saving = true
+            scope.launch {
+                val saved = withContext(Dispatchers.IO) { Reports.setEnabled(value) }
+                reporting = Reports.enabled
+                saving = false
+                if (!saved) {
+                    android.widget.Toast.makeText(context, "Không thể lưu tùy chọn báo cáo lỗi", android.widget.Toast.LENGTH_SHORT).show()
+                }
+            }
+        }
+    )
+    if (reporting) {
+        var result by remember { mutableStateOf("") }
+        OutlinedButton(enabled = !saving, onClick = {
+            saving = true
+            scope.launch {
+                val code = withContext(Dispatchers.IO) { Reports.manual() }
+                result = if (code != null) "Đã xếp hàng gửi. Mã báo cáo $code" else "Không thể lưu báo cáo"
+                saving = false
+            }
+        }) { Text("Gửi chẩn đoán màn hình") }
+        if (result.isNotEmpty()) Text(result, color = Color.White, fontSize = 13.sp)
+    }
 }
 
 @Composable

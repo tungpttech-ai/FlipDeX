@@ -1,7 +1,18 @@
+import java.net.URI
+
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
     id("org.jetbrains.kotlin.plugin.compose")
+}
+
+val reportUrl = providers.gradleProperty("FLIPDEX_REPORT_URL").orNull.orEmpty()
+if (reportUrl.isNotEmpty()) {
+    val uri = URI(reportUrl)
+    require(uri.scheme == "https" && uri.host != null && uri.userInfo == null &&
+        uri.query == null && uri.fragment == null && uri.path == "/v1/reports") {
+        "Expected FLIPDEX_REPORT_URL=https://host/v1/reports"
+    }
 }
 
 android {
@@ -12,8 +23,9 @@ android {
         applicationId = "dev.flipdex"
         minSdk = 34
         targetSdk = 35
-        versionCode = 2
-        versionName = "0.2.0"
+        buildConfigField("String", "REPORT_URL", "\"$reportUrl\"")
+        versionCode = 4
+        versionName = "0.2.2"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 
@@ -49,7 +61,10 @@ dependencies {
     implementation("dev.rikka.shizuku:api:13.1.5")
     implementation("dev.rikka.shizuku:provider:13.1.5")
 
+    implementation("androidx.work:work-runtime:2.10.0")
+
     testImplementation("junit:junit:4.13.2")
+    testImplementation("org.json:json:20240303")
 
     androidTestImplementation(platform("androidx.compose:compose-bom:2025.01.01"))
     androidTestImplementation("androidx.compose.ui:ui-test-junit4")

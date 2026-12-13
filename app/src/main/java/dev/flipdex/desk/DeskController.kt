@@ -1,5 +1,9 @@
 package dev.flipdex.desk
 
+import dev.flipdex.reports.Diagnostics
+import dev.flipdex.reports.Step
+import dev.flipdex.reports.Failure
+import dev.flipdex.reports.Reports
 import android.app.Service
 import android.accessibilityservice.AccessibilityService
 import android.app.ActivityOptions
@@ -180,9 +184,9 @@ object DeskController {
     private fun desktopHomeComponent(ctx: Context): String =
         ComponentName(ctx.packageName, DesktopHomeActivity::class.java.name).flattenToShortString()
 
-    var virtualDisplayId: Int = -1
+    @Volatile var virtualDisplayId: Int = -1
         private set
-    var monitorId: Int = -1
+    @Volatile var monitorId: Int = -1
         private set
 
     private var deskW = 1920
@@ -232,6 +236,7 @@ object DeskController {
 
     private val connection = object : ServiceConnection {
         override fun onServiceConnected(name: ComponentName?, binder: IBinder?) {
+            Diagnostics.record(Step.BOUND)
             helper = IDesk.Stub.asInterface(binder)
             val queued = pending.toList()
             pending.clear()
@@ -239,6 +244,8 @@ object DeskController {
         }
 
         override fun onServiceDisconnected(name: ComponentName?) {
+            Diagnostics.record(Step.DISCONNECTED)
+            if (isRunning) Reports.capture(Failure.HELPER_LOST)
             helper = null
         }
     }
@@ -285,6 +292,26 @@ object DeskController {
                 it.name != "FlipDeX" &&
                 it.state != Display.STATE_OFF
         }
+    }
+
+    // Updated only by the main-thread surface callbacks. Workers never touch a View.
+    @Volatile private var windowDisplay = -1
+    @Volatile private var surfaceWidth = 0
+    @Volatile private var surfaceHeight = 0
+    @Volatile private var validSurface = false
+
+    internal fun diagnosticRoute(ctx: Context): org.json.JSONObject {
+        val current = state.value
+        return org.json.JSONObject()
+            .put("selected", findExternalMonitor(ctx)?.displayId ?: -1)
+            .put("monitor", monitorId).put("virtual", virtualDisplayId).put("window", windowDisplay)
+            .put("surfaceWidth", surfaceWidth).put("surfaceHeight", surfaceHeight)
+            .put("surfaceValid", validSurface).put("helper", helper != null)
+            .put("width", current.deskWidth).put("height", current.deskHeight).put("dpi", current.deskDpi)
+            .put("overlayAllowed", current.overlayAllowed).put("accessibility", current.accessibilityReady)
+            .put("shizukuRunning", current.shizukuRunning).put("shizukuAllowed", current.shizukuAllowed)
+            .put("running", current.running).put("nativeRunning", nativeShellRunning)
+            .put("threeScreenActive", current.threeScreenActive)
     }
 
     fun refreshState(ctx: Context) {
@@ -337,6 +364,7 @@ object DeskController {
         val prefs = DeskPrefs(svc)
         if (!isRunning && mon != null && mon.displayId != stoppedMonitor && prefs.autoStart && ShizukuShell.allowed()) {
             Log.i(TAG, "Auto-starting FlipDeX on monitor ${mon.displayId}")
+            Diagnostics.record(Step.AUTO, mon.displayId)
             start(svc)
         } else {
             refreshState(svc)
@@ -344,13 +372,22 @@ object DeskController {
     }
 
     fun start(ctx: Context? = null): String {
+        Diagnostics.record(Step.START)
+        Diagnostics.checkSoon()
         val svc = service ?: return if (ctx != null && android.provider.Settings.canDrawOverlays(ctx)) {
             DeskOverlayService.launch(ctx, manual = true)
             "Đang mở FlipDeX"
         } else "Cần cho phép hiển thị trên ứng dụng khác"
         if (isRunning) return "FlipDeX đang chạy trên màn hình $monitorId"
-        if (!ShizukuShell.allowed()) return "Cần khởi chạy và cấp quyền Shizuku trước"
-        val monitor = findExternalMonitor(svc) ?: return "Không tìm thấy màn hình ngoài (HDMI / USB-C)"
+        if (!ShizukuShell.allowed()) {
+            Diagnostics.record(Step.NO_PERMISSION)
+            return "Cần khởi chạy và cấp quyền Shizuku trước"
+        }
+        val monitor = findExternalMonitor(svc) ?: run {
+            Diagnostics.record(Step.NO_DISPLAY)
+            return "Không tìm thấy màn hình ngoài (HDMI / USB-C)"
+        }
+        Diagnostics.record(Step.SELECTED, monitor.displayId, monitor.state)
 
         val prefs = DeskPrefs(svc)
         stoppedMonitor = -1
@@ -379,6 +416,11 @@ object DeskController {
 
         sv.holder.addCallback(object : SurfaceHolder.Callback {
             override fun surfaceCreated(holder: SurfaceHolder) {
+                if (surfaceView !== sv) return
+                windowDisplay = sv.display?.displayId ?: -1
+                validSurface = holder.surface.isValid
+                Diagnostics.record(Step.SURFACE, windowDisplay, monitor.displayId)
+                Diagnostics.checkSoon()
                 withHelper {
                     if (surfaceView === sv && holder.surface.isValid) {
                         createVirtualDesk(svc, holder.surface, deskW, deskH, DesktopDensity.resolve(prefs.dpi, deskW, deskH))
@@ -387,6 +429,12 @@ object DeskController {
             }
 
             override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) {
+                if (surfaceView !== sv) return
+                surfaceWidth = width
+                surfaceHeight = height
+                validSurface = holder.surface.isValid
+                windowDisplay = sv.display?.displayId ?: -1
+                Diagnostics.record(Step.RESIZED, width, height)
                 // The compositor scales the virtual display to the actual SurfaceView.
                 // Physical panel modes can differ from the logical output resolution.
                 if (width > 0 && height > 0) {
@@ -397,6 +445,9 @@ object DeskController {
 
             override fun surfaceDestroyed(holder: SurfaceHolder) {
                 if (surfaceView !== sv) return
+                Diagnostics.record(Step.DESTROYED, windowDisplay, virtualDisplayId)
+                validSurface = false
+                Diagnostics.checkSoon()
                 resetDesktopWindows()
                 runCatching { helper?.release() }
                 virtualDisplayId = -1
@@ -416,6 +467,7 @@ object DeskController {
         return runCatching {
             val wm = wctx.getSystemService(WindowManager::class.java)
             wm.addView(frame, lp)
+            Diagnostics.record(Step.ATTACHED, monitor.displayId)
             surfaceView = sv
             rootView = frame
 
@@ -455,6 +507,7 @@ object DeskController {
             )
             "Đang bật FlipDeX trên ${monitor.name}"
         }.getOrElse {
+            Reports.capture(Failure.OVERLAY, it)
             Log.e(TAG, "Failed to attach overlay to monitor", it)
             "Lỗi hiển thị lên màn hình ngoài: ${it.message}"
         }
@@ -470,6 +523,7 @@ object DeskController {
         runCatching { Shizuku.bindUserService(userServiceArgs, connection) }
             .onFailure {
                 pending.clear()
+                Reports.capture(Failure.SHIZUKU_BIND, it)
                 Log.e(TAG, "Failed to bind DeskService", it)
                 _state.value = _state.value.copy(statusMessage = "Lỗi kết nối Shizuku UserService: ${it.message}")
             }
@@ -481,16 +535,22 @@ object DeskController {
         applyDesktopSession(prefs, dpi, on = true)
 
         val useNativeShell = prefs.nativeDesktopShell && prefs.osPreset != DesktopOsPreset.DEFAULT
-        val id = runCatching {
+        val creation = runCatching {
             helper?.createWithOptions(surface, w, h, dpi, useNativeShell)
-        }.getOrNull() ?: -1
+        }
+        val id = creation.getOrNull() ?: -1
+        if (id < 0) Reports.capture(Failure.VIRTUAL_DISPLAY, creation.exceptionOrNull())
         virtualDisplayId = id
+        Diagnostics.record(Step.VIRTUAL, id, dpi)
         nativeShellRunning = id >= 0 && useNativeShell
         Log.i(TAG, "Virtual DeX display id=$id (${w}x$h @ ${dpi}dpi, nativeShell=$useNativeShell)")
 
         if (id >= 0) {
             if (useNativeShell) {
-                runCatching { helper?.launchDesktopHome(id, desktopHomeComponent(ctx)) }
+                val launched = runCatching { helper?.launchDesktopHome(id, desktopHomeComponent(ctx)) == true }
+                val ok = launched.getOrDefault(false)
+                Diagnostics.record(Step.HOME_REQUEST, id, if (ok) 1 else 0)
+                if (!ok) Reports.capture(Failure.DESKTOP_HOME, launched.exceptionOrNull())
             }
             val foundMouse = runCatching { helper?.startMouse(id, w, h, cursorListener) == true }.getOrDefault(false)
             initShellState(ctx)
@@ -691,6 +751,7 @@ object DeskController {
 
     fun stop(manual: Boolean = true) {
         val sv = surfaceView ?: return
+        Diagnostics.record(if (manual) Step.STOP else Step.STOP_AUTO, monitorId, virtualDisplayId)
         if (manual) stoppedMonitor = monitorId
         pending.clear()
         val ctx = sv.context
@@ -711,6 +772,10 @@ object DeskController {
 
         rootView = null
         surfaceView = null
+        windowDisplay = -1
+        validSurface = false
+        surfaceWidth = 0
+        surfaceHeight = 0
         cursorView = null
         pointer = null
         virtualDisplayId = -1
